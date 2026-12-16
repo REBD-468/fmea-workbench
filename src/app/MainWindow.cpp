@@ -22,6 +22,7 @@
 #include <QSet>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -191,7 +192,32 @@ void MainWindow::buildUi()
     addDockWidget(Qt::RightDockWidgetArea, ccgDock);
 
     m_editDesc = new QLineEdit;
-    m_editCause = new QLineEdit;
+    m_causeList = new QListWidget;
+    m_causeList->setMaximumHeight(120);
+    m_causeInput = new QLineEdit;
+    m_causeInput->setPlaceholderText(tr("输入原因后点添加"));
+    auto* addCause = new QPushButton(tr("添加"));
+    auto* removeCause = new QPushButton(tr("删除"));
+    connect(addCause, &QPushButton::clicked, this, [this] {
+        const QString text = m_causeInput->text().trimmed();
+        if (text.isEmpty())
+            return;
+        auto* item = new QListWidgetItem(text);
+        m_causeList->addItem(item);
+        m_causeInput->clear();
+    });
+    connect(removeCause, &QPushButton::clicked, this, [this] {
+        delete m_causeList->takeItem(m_causeList->currentRow());
+    });
+    auto* causeButtons = new QHBoxLayout;
+    causeButtons->addWidget(m_causeInput, 1);
+    causeButtons->addWidget(addCause);
+    causeButtons->addWidget(removeCause);
+    auto* causeBox = new QWidget;
+    auto* causeLay = new QVBoxLayout(causeBox);
+    causeLay->setContentsMargins(0, 0, 0, 0);
+    causeLay->addWidget(m_causeList);
+    causeLay->addLayout(causeButtons);
     m_editLocal = new QLineEdit;
     m_editHigher = new QLineEdit;
     m_editFinal = new QLineEdit;
@@ -214,7 +240,7 @@ void MainWindow::buildUi()
     m_probLabel = new QLabel(tr("危险可能性"));
     auto* editorForm = new QFormLayout;
     editorForm->addRow(tr("描述"), m_editDesc);
-    editorForm->addRow(tr("故障原因"), m_editCause);
+    editorForm->addRow(tr("故障原因"), causeBox);
     editorForm->addRow(tr("局部影响"), m_editLocal);
     editorForm->addRow(tr("高一层次影响"), m_editHigher);
     editorForm->addRow(tr("最终影响"), m_editFinal);
@@ -444,7 +470,12 @@ void MainWindow::refreshFailureModes()
             .arg(row.detection)
             .arg(row.ap));
         item->setData(Qt::UserRole, row.id);
-        item->setData(Qt::UserRole + 1, row.cause);
+        QStringList causeTexts;
+        for (const CauseRow& cause : row.causes)
+            causeTexts.append(cause.description);
+        if (causeTexts.isEmpty() && !row.cause.isEmpty())
+            causeTexts.append(row.cause);
+        item->setData(Qt::UserRole + 1, causeTexts);
         item->setData(Qt::UserRole + 2, row.localEffect);
         item->setData(Qt::UserRole + 3, row.higherEffect);
         item->setData(Qt::UserRole + 4, row.finalEffect);
@@ -467,9 +498,11 @@ void MainWindow::showModeCard(int row)
         return;
     }
     QListWidgetItem* item = m_modeCards->item(row);
-    const QString cause = item->data(Qt::UserRole + 1).toString();
-    if (!cause.isEmpty())
-        m_causeCards->addItem(cause);
+    const QStringList causes = item->data(Qt::UserRole + 1).toStringList();
+    for (const QString& cause : causes) {
+        if (!cause.isEmpty())
+            m_causeCards->addItem(cause);
+    }
     const QString detectionMethod = item->data(Qt::UserRole + 5).toString();
     const QString design = item->data(Qt::UserRole + 6).toString();
     if (!detectionMethod.isEmpty())
@@ -847,7 +880,8 @@ void MainWindow::fillEditor(int row)
     if (!open) {
         m_editorId.clear();
         m_editDesc->clear();
-        m_editCause->clear();
+        m_causeList->clear();
+        m_causeInput->clear();
         m_editLocal->clear();
         m_editHigher->clear();
         m_editFinal->clear();
@@ -869,7 +903,14 @@ void MainWindow::fillEditor(int row)
     }
     m_editorId = current.id;
     m_editDesc->setText(current.description);
-    m_editCause->setText(current.cause);
+    m_causeList->clear();
+    m_causeInput->clear();
+    const QVector<CauseRow> causeRows = current.causes;
+    for (const CauseRow& cause : causeRows) {
+        auto* causeItem = new QListWidgetItem(cause.description);
+        causeItem->setData(Qt::UserRole, cause.id);
+        m_causeList->addItem(causeItem);
+    }
     m_editLocal->setText(current.localEffect);
     m_editHigher->setText(current.higherEffect);
     m_editFinal->setText(current.finalEffect);
@@ -912,9 +953,19 @@ void MainWindow::onSaveEditor()
     notes.designMeasure = m_editDesign->text();
     notes.compensation = m_editCompensation->text();
     notes.remark = m_editRemark->text();
+    QVector<CauseRow> causes;
+    for (int i = 0; i < m_causeList->count(); ++i) {
+        CauseRow cause;
+        cause.id = m_causeList->item(i)->data(Qt::UserRole).toString();
+        cause.description = m_causeList->item(i)->text();
+        causes.push_back(cause);
+    }
+    const QString pendingCause = m_causeInput->text().trimmed();
+    if (!pendingCause.isEmpty())
+        causes.push_back(CauseRow{QString(), pendingCause});
     if (!m_store.updateFailureMode(id, m_editDesc->text().trimmed(), m_editS->value(), occurrence, m_editD->value(),
-            m_editCause->text().trimmed(), m_editLocal->text().trimmed(), m_editHigher->text().trimmed(),
-            m_editFinal->text().trimmed(), level, m_editRationale->toPlainText().trimmed(), notes)) {
+            QString(), m_editLocal->text().trimmed(), m_editHigher->text().trimmed(),
+            m_editFinal->text().trimmed(), level, m_editRationale->toPlainText().trimmed(), notes, causes)) {
         QMessageBox::warning(this, tr("卡片编辑"), m_store.lastError());
         return;
     }
@@ -1117,14 +1168,22 @@ void MainWindow::onEditCcgMembers()
     auto* list = new QListWidget(&dlg);
     list->setMinimumSize(420, 320);
     for (const FailureModeRow& mode : m_store.failureModes()) {
-        const QString memberId = mode.causeId.isEmpty() ? mode.id : mode.causeId;
-        const QString label = mode.cause.isEmpty()
-            ? mode.description
-            : QStringLiteral("%1 — %2").arg(mode.description, mode.cause);
-        auto* item = new QListWidgetItem(label, list);
-        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-        item->setCheckState(group.causeIds.contains(memberId) ? Qt::Checked : Qt::Unchecked);
-        item->setData(Qt::UserRole, memberId);
+        const QVector<CauseRow> causeRows = mode.causes.isEmpty() && !mode.causeId.isEmpty()
+            ? QVector<CauseRow>{{mode.causeId, mode.cause}}
+            : mode.causes;
+        if (causeRows.isEmpty()) {
+            auto* item = new QListWidgetItem(mode.description, list);
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+            item->setCheckState(group.causeIds.contains(mode.id) ? Qt::Checked : Qt::Unchecked);
+            item->setData(Qt::UserRole, mode.id);
+            continue;
+        }
+        for (const CauseRow& cause : causeRows) {
+            auto* item = new QListWidgetItem(QStringLiteral("%1 — %2").arg(mode.description, cause.description), list);
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+            item->setCheckState(group.causeIds.contains(cause.id) ? Qt::Checked : Qt::Unchecked);
+            item->setData(Qt::UserRole, cause.id);
+        }
     }
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);

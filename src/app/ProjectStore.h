@@ -7,6 +7,8 @@
 #include <QVector>
 #include <QPointF>
 
+#include <optional>
+
 struct ModuleRow {
     QString uuid;
     QString name;
@@ -30,6 +32,11 @@ struct AnalysisNotes {
     QString remark;
 };
 
+struct CauseRow {
+    QString id;
+    QString description;
+};
+
 struct FailureModeRow {
     QString id;
     QString description;
@@ -37,6 +44,7 @@ struct FailureModeRow {
     QString code;
     QString cause;
     QString causeId;
+    QVector<CauseRow> causes;
     QString localEffect;
     QString higherEffect;
     QString finalEffect;
@@ -82,14 +90,15 @@ public:
     QString addFailureMode(const QString& owner, int phaseNumber, const QString& description,
         int severity, int occurrence, int detection, const QString& cause = QString(),
         const QString& localEffect = QString(), const QString& higherEffect = QString(),
-        const QString& finalEffect = QString(),         const QString& probLevel = QString(),
+        const QString& finalEffect = QString(), const QString& probLevel = QString(),
         const QString& severityRationale = QString(),
         const AnalysisNotes& notes = {});
     bool updateFailureMode(const QString& id, const QString& description,
         int severity, int occurrence, int detection, const QString& cause,
         const QString& localEffect, const QString& higherEffect, const QString& finalEffect,
         const QString& probLevel = QString(), const QString& severityRationale = QString(),
-        const AnalysisNotes& notes = {});
+        const AnalysisNotes& notes = {},
+        const std::optional<QVector<CauseRow>>& causes = std::nullopt);
     bool deleteFailureMode(const QString& id);
     bool importExcel(const QString& filePath);
     bool importSnapshotDirectory(const QString& directory);
@@ -109,6 +118,9 @@ private:
     void ensureAnalysisColumns() const;
     bool writeAnalysisNotes(QSqlQuery& query, const QString& eventId, const QString& causeId,
         const AnalysisNotes& notes, int detection);
+    bool syncCauses(QSqlQuery& query, const QString& parentId, const QString& owner, int phaseNumber,
+        int severity, int occurrence, int detection, const QString& ap, const QString& probLevel,
+        const QVector<CauseRow>& causes, QString* firstCauseId);
     void fail(const QString& text);
 
     bool m_open = false;

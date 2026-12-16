@@ -552,6 +552,7 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
     q.addBindValue(m_uuid);
     if (!q.exec())
         return rows;
+    QSet<QString> seen;
     while (q.next()) {
         FailureModeRow row;
         row.id = q.value(0).toString();
@@ -576,7 +577,35 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
             row.notes.designMeasure = q.value(18).toString();
         row.notes.compensation = q.value(19).toString();
         row.notes.remark = q.value(20).toString();
+        if (seen.contains(row.id))
+            continue;
+        seen.insert(row.id);
         rows.push_back(row);
+    }
+    q.prepare(QStringLiteral(
+        "SELECT id, parentId, description FROM fmea_failure_event "
+        "WHERE parentId IN (SELECT id FROM fmea_failure_event WHERE (parentId IS NULL OR parentId='') "
+        "AND owner IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?)) "
+        "ORDER BY description"));
+    q.addBindValue(m_uuid);
+    if (!q.exec())
+        return rows;
+    QHash<QString, int> indexById;
+    for (int i = 0; i < rows.size(); ++i)
+        indexById.insert(rows.at(i).id, i);
+    while (q.next()) {
+        const int index = indexById.value(q.value(1).toString(), -1);
+        if (index < 0)
+            continue;
+        CauseRow cause;
+        cause.id = q.value(0).toString();
+        cause.description = q.value(2).toString();
+        FailureModeRow& mode = rows[index];
+        mode.causes.push_back(cause);
+        if (mode.causeId.isEmpty()) {
+            mode.causeId = cause.id;
+            mode.cause = cause.description;
+        }
     }
     return rows;
 }
@@ -654,6 +683,73 @@ bool ProjectStore::writeAnalysisNotes(QSqlQuery& query, const QString& eventId, 
             return false;
         }
     }
+    return true;
+}
+
+bool ProjectStore::syncCauses(QSqlQuery& query, const QString& parentId, const QString& owner, int phaseNumber,
+    int severity, int occurrence, int detection, const QString& ap, const QString& probLevel,
+    const QVector<CauseRow>& causes, QString* firstCauseId)
+{
+    query.prepare(QStringLiteral("SELECT id FROM fmea_failure_event WHERE parentId=?"));
+    query.addBindValue(parentId);
+    if (!query.exec()) {
+        fail(query.lastError().text());
+        return false;
+    }
+    QSet<QString> existing;
+    while (query.next())
+        existing.insert(query.value(0).toString());
+    QSet<QString> keep;
+    QString firstId;
+    for (const CauseRow& cause : causes) {
+        const QString text = cause.description.trimmed();
+        if (text.isEmpty())
+            continue;
+        QString id = cause.id;
+        if (!id.isEmpty() && existing.contains(id)) {
+            query.prepare(QStringLiteral(
+                "UPDATE fmea_failure_event SET description=?, severity=?, occurrence=?, detection=?, ap=? WHERE id=?"));
+            query.addBindValue(text);
+            query.addBindValue(severity);
+            query.addBindValue(occurrence);
+            query.addBindValue(detection);
+            query.addBindValue(ap);
+            query.addBindValue(id);
+            if (!query.exec() || !stampMilitaryRisk(query, id, severity, occurrence, probLevel))
+                return false;
+        } else {
+            id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            query.prepare(QStringLiteral(
+                "INSERT INTO fmea_failure_event(id,description,owner,type,parentId,phaseNumber,severity,occurrence,detection,ap) "
+                "VALUES(?,?,?,1,?,?,?,?,?,?)"));
+            query.addBindValue(id);
+            query.addBindValue(text);
+            query.addBindValue(owner);
+            query.addBindValue(parentId);
+            query.addBindValue(phaseNumber);
+            query.addBindValue(severity);
+            query.addBindValue(occurrence);
+            query.addBindValue(detection);
+            query.addBindValue(ap);
+            if (!query.exec() || !stampMilitaryRisk(query, id, severity, occurrence, probLevel))
+                return false;
+        }
+        keep.insert(id);
+        if (firstId.isEmpty())
+            firstId = id;
+    }
+    for (const QString& id : existing) {
+        if (keep.contains(id))
+            continue;
+        query.prepare(QStringLiteral("DELETE FROM fmea_failure_event WHERE id=?"));
+        query.addBindValue(id);
+        if (!query.exec()) {
+            fail(query.lastError().text());
+            return false;
+        }
+    }
+    if (firstCauseId)
+        *firstCauseId = firstId;
     return true;
 }
 
@@ -1205,7 +1301,8 @@ bool ProjectStore::importSnapshotDirectory(const QString& directory)
 bool ProjectStore::updateFailureMode(const QString& id, const QString& description,
     int severity, int occurrence, int detection, const QString& cause,
     const QString& localEffect,     const QString& higherEffect, const QString& finalEffect,
-    const QString& probLevel, const QString& severityRationale, const AnalysisNotes& notes)
+    const QString& probLevel, const QString& severityRationale, const AnalysisNotes& notes,
+    const std::optional<QVector<CauseRow>>& causes)
 {
     ensureAnalysisColumns();
     const int s = m_scale.clamp(severity);
@@ -1244,7 +1341,12 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
     QString causeId;
     if (q.exec() && q.next())
         causeId = q.value(0).toString();
-    if (cause.trimmed().isEmpty()) {
+    if (causes.has_value()) {
+        if (!syncCauses(q, id, owner, phaseNumber, s, o, d, ap, probLevel, *causes, &causeId)) {
+            db.rollback();
+            return false;
+        }
+    } else if (cause.trimmed().isEmpty()) {
         if (!causeId.isEmpty()) {
             q.prepare(QStringLiteral("DELETE FROM fmea_failure_event WHERE id=?"));
             q.addBindValue(causeId);

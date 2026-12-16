@@ -79,7 +79,8 @@ private:
     QDockWidget* m_integrityDock = nullptr;
     QDockWidget* m_editorDock = nullptr;
     QLineEdit* m_editDesc = nullptr;
-    QLineEdit* m_editCause = nullptr;
+    QListWidget* m_causeList = nullptr;
+    QLineEdit* m_causeInput = nullptr;
     QLineEdit* m_editLocal = nullptr;
     QLineEdit* m_editHigher = nullptr;
     QLineEdit* m_editFinal = nullptr;
