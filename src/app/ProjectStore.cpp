@@ -529,6 +529,7 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
         "SELECT e.id,e.description,e.owner,e.phaseNumber,e.severity,e.occurrence,e.detection,e.ap,"
         "e.failureModeCode,"
         "(SELECT c.description FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),"
+        "(SELECT c.id FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),"
         "ef.localEffect,ef.cascadingEffect,ef.finalEffect "
         "FROM fmea_failure_event e "
         "LEFT JOIN fmea_failure_effect ef ON ef.eventId=e.id "
@@ -550,9 +551,10 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
         row.ap = q.value(7).toString();
         row.code = q.value(8).toString();
         row.cause = q.value(9).toString();
-        row.localEffect = q.value(10).toString();
-        row.higherEffect = q.value(11).toString();
-        row.finalEffect = q.value(12).toString();
+        row.causeId = q.value(10).toString();
+        row.localEffect = q.value(11).toString();
+        row.higherEffect = q.value(12).toString();
+        row.finalEffect = q.value(13).toString();
         rows.push_back(row);
     }
     return rows;
@@ -738,6 +740,139 @@ bool ProjectStore::importExcel(const QString& filePath)
                 fail(q.lastError().text());
                 return false;
             }
+        }
+    }
+    if (!db.commit()) {
+        fail(db.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool ProjectStore::updateFailureMode(const QString& id, const QString& description,
+    int severity, int occurrence, int detection, const QString& cause,
+    const QString& localEffect, const QString& higherEffect, const QString& finalEffect)
+{
+    const int s = m_scale.clamp(severity);
+    const int o = qBound(1, occurrence, 10);
+    const int d = qBound(1, detection, 10);
+    const QString ap = apFor(s, o, d);
+    QSqlDatabase db = OrmManager::instance().database();
+    if (!db.transaction())
+        return false;
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral(
+        "UPDATE fmea_failure_event SET description=?, severity=?, occurrence=?, detection=?, ap=? WHERE id=?"));
+    q.addBindValue(description);
+    q.addBindValue(s);
+    q.addBindValue(o);
+    q.addBindValue(d);
+    q.addBindValue(ap);
+    q.addBindValue(id);
+    if (!q.exec()) {
+        db.rollback();
+        fail(q.lastError().text());
+        return false;
+    }
+    q.prepare(QStringLiteral("SELECT id, owner, phaseNumber FROM fmea_failure_event WHERE id=?"));
+    q.addBindValue(id);
+    if (!q.exec() || !q.next()) {
+        db.rollback();
+        fail(QStringLiteral("找不到故障模式"));
+        return false;
+    }
+    const QString owner = q.value(1).toString();
+    const int phaseNumber = q.value(2).toInt();
+    q.prepare(QStringLiteral("SELECT id FROM fmea_failure_event WHERE parentId=? LIMIT 1"));
+    q.addBindValue(id);
+    QString causeId;
+    if (q.exec() && q.next())
+        causeId = q.value(0).toString();
+    if (cause.trimmed().isEmpty()) {
+        if (!causeId.isEmpty()) {
+            q.prepare(QStringLiteral("DELETE FROM fmea_failure_event WHERE id=?"));
+            q.addBindValue(causeId);
+            if (!q.exec()) {
+                db.rollback();
+                fail(q.lastError().text());
+                return false;
+            }
+        }
+    } else if (!causeId.isEmpty()) {
+        q.prepare(QStringLiteral("UPDATE fmea_failure_event SET description=?, severity=?, occurrence=?, detection=?, ap=? WHERE id=?"));
+        q.addBindValue(cause.trimmed());
+        q.addBindValue(s);
+        q.addBindValue(o);
+        q.addBindValue(d);
+        q.addBindValue(ap);
+        q.addBindValue(causeId);
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return false;
+        }
+    } else {
+        q.prepare(QStringLiteral(
+            "INSERT INTO fmea_failure_event(id,description,owner,type,parentId,phaseNumber,severity,occurrence,detection,ap) "
+            "VALUES(?,?,?,1,?,?,?,?,?,?)"));
+        q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        q.addBindValue(cause.trimmed());
+        q.addBindValue(owner);
+        q.addBindValue(id);
+        q.addBindValue(phaseNumber);
+        q.addBindValue(s);
+        q.addBindValue(o);
+        q.addBindValue(d);
+        q.addBindValue(ap);
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return false;
+        }
+    }
+    q.prepare(QStringLiteral("SELECT id FROM fmea_failure_effect WHERE eventId=? LIMIT 1"));
+    q.addBindValue(id);
+    QString effectId;
+    if (q.exec() && q.next())
+        effectId = q.value(0).toString();
+    if (localEffect.isEmpty() && higherEffect.isEmpty() && finalEffect.isEmpty()) {
+        if (!effectId.isEmpty()) {
+            q.prepare(QStringLiteral("DELETE FROM fmea_failure_effect WHERE id=?"));
+            q.addBindValue(effectId);
+            if (!q.exec()) {
+                db.rollback();
+                fail(q.lastError().text());
+                return false;
+            }
+        }
+    } else if (!effectId.isEmpty()) {
+        q.prepare(QStringLiteral(
+            "UPDATE fmea_failure_effect SET localEffect=?, cascadingEffect=?, finalEffect=?, severity=? WHERE id=?"));
+        q.addBindValue(localEffect);
+        q.addBindValue(higherEffect);
+        q.addBindValue(finalEffect);
+        q.addBindValue(s);
+        q.addBindValue(effectId);
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return false;
+        }
+    } else {
+        q.prepare(QStringLiteral(
+            "INSERT INTO fmea_failure_effect(id,eventId,description,localEffect,cascadingEffect,finalEffect,severity) "
+            "VALUES(?,?,?,?,?,?,?)"));
+        q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        q.addBindValue(id);
+        q.addBindValue(localEffect);
+        q.addBindValue(localEffect);
+        q.addBindValue(higherEffect);
+        q.addBindValue(finalEffect);
+        q.addBindValue(s);
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return false;
         }
     }
     if (!db.commit()) {

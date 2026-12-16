@@ -45,11 +45,13 @@ private:
     void onExportPhases();
     void onImportPhases();
     void onAddFailureMode();
+    void onEditFailureMode();
     void onDeleteFailureMode();
     void onImportExcel();
     void showModeCard(int row);
     void onRecordKpi();
     void onAddCcg();
+    void onEditCcgMembers();
     void onDeleteCcg();
 
     ProjectStore m_store;
@@ -62,6 +64,8 @@ private:
     QTableWidget* m_ccgTable = nullptr;
     QCustomPlot* m_hTrend = nullptr;
     QCustomPlot* m_soPlot = nullptr;
+    QCustomPlot* m_hazard = nullptr;
     QCPGraph* m_hGraph = nullptr;
     QCPGraph* m_soGraph = nullptr;
+    QCPGraph* m_hazardGraph = nullptr;
 };

@@ -1,10 +1,12 @@
 #include "MainWindow.h"
 
 #include "CCGRepository.h"
+#include "FmeaMilitaryRisk.h"
 #include "NewProjectDialog.h"
 #include "QtSharedOrm/FmeaKpiSnapshotRepositoryOrm.h"
 #include "qcustomplot.h"
 
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
@@ -64,12 +66,14 @@ void MainWindow::buildUi()
 
     auto* fmMenu = menuBar()->addMenu(tr("故障模式"));
     fmMenu->addAction(tr("添加"), this, &MainWindow::onAddFailureMode);
+    fmMenu->addAction(tr("编辑"), this, &MainWindow::onEditFailureMode);
     fmMenu->addAction(tr("删除"), this, &MainWindow::onDeleteFailureMode);
     fmMenu->addAction(tr("从 Excel 导入"), this, &MainWindow::onImportExcel);
     fmMenu->addAction(tr("记录 KPI 快照"), this, &MainWindow::onRecordKpi);
 
     auto* ccgMenu = menuBar()->addMenu(tr("共因失效"));
     ccgMenu->addAction(tr("添加组"), this, &MainWindow::onAddCcg);
+    ccgMenu->addAction(tr("编辑成员"), this, &MainWindow::onEditCcgMembers);
     ccgMenu->addAction(tr("删除组"), this, &MainWindow::onDeleteCcg);
 
     m_modules = new QTreeWidget;
@@ -114,6 +118,9 @@ void MainWindow::buildUi()
     m_causeCards = causes.second;
     m_effectCards = effects.second;
     connect(m_modeCards, &QListWidget::currentRowChanged, this, &MainWindow::showModeCard);
+    connect(m_modeCards, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) {
+        onEditFailureMode();
+    });
 
     m_hTrend = new QCustomPlot;
     m_hGraph = m_hTrend->addGraph();
@@ -129,9 +136,18 @@ void MainWindow::buildUi()
     m_soPlot->yAxis->setLabel(tr("S"));
     m_soPlot->setInteractions(QCP::iRangeDrag | QCP::iRangeZoom);
 
+    m_hazard = new QCustomPlot;
+    m_hazardGraph = m_hazard->addGraph();
+    m_hazardGraph->setLineStyle(QCPGraph::lsNone);
+    m_hazardGraph->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, Qt::red, 7));
+    m_hazard->xAxis->setLabel(tr("严酷度"));
+    m_hazard->yAxis->setLabel(tr("危害度"));
+    m_hazard->setInteractions(QCP::iRangeDrag | QCP::iRangeZoom);
+
     auto* charts = new QSplitter(Qt::Vertical);
     charts->addWidget(m_hTrend);
     charts->addWidget(m_soPlot);
+    charts->addWidget(m_hazard);
     auto* cards = new QSplitter(Qt::Horizontal);
     cards->addWidget(modes.first);
     cards->addWidget(causes.first);
@@ -305,7 +321,8 @@ void MainWindow::refreshCcg()
 
 void MainWindow::refreshKpi()
 {
-    QVector<double> xs, ys, ox, sy;
+    QVector<double> xs, ys, ox, sy, hx, hy;
+    const bool military = m_store.scale().kind == FmeaSeverityScale::Kind::GjbZ1391;
     if (m_store.isOpen()) {
         FmeaKpiSnapshotRepositoryOrm repo;
         const auto rows = repo.listByProject(m_store.uuid());
@@ -314,10 +331,17 @@ void MainWindow::refreshKpi()
             xs.append(i++);
             ys.append(row.countH);
         }
-        if (!rows.isEmpty()) {
-            for (const QPointF& p : rows.last().soPoints) {
-                ox.append(p.x());
-                sy.append(p.y());
+        static const char kProb[] = {'A', 'A', 'B', 'B', 'C', 'C', 'D', 'D', 'E', 'E'};
+        for (const FailureModeRow& mode : m_store.failureModes()) {
+            ox.append(mode.occurrence);
+            sy.append(mode.severity);
+            hx.append(mode.severity);
+            if (military) {
+                const int o = qBound(1, mode.occurrence, 10);
+                const int s = qBound(1, mode.severity, 4);
+                hy.append(FmeaMilitaryRisk::defaultRiskIndex(kProb[o - 1], s));
+            } else {
+                hy.append(mode.severity * mode.occurrence);
             }
         }
     }
@@ -328,6 +352,15 @@ void MainWindow::refreshKpi()
     m_soPlot->xAxis->setRange(0.5, 10.5);
     m_soPlot->yAxis->setRange(0.5, m_store.scale().maxValue + 0.5);
     m_soPlot->replot();
+    m_hazardGraph->setData(hx, hy);
+    if (military) {
+        m_hazard->xAxis->setRange(0.5, 4.5);
+        m_hazard->yAxis->setRange(0.5, 20.5);
+    } else {
+        m_hazard->xAxis->setRange(0.5, m_store.scale().maxValue + 0.5);
+        m_hazard->yAxis->setRange(0, m_store.scale().maxValue * 10 + 1);
+    }
+    m_hazard->replot();
 }
 
 void MainWindow::onNewProject()
@@ -564,6 +597,72 @@ void MainWindow::onAddFailureMode()
             cause->text().trimmed(), local->text().trimmed(), higher->text().trimmed(), finalEffect->text().trimmed()).isEmpty())
         QMessageBox::warning(this, tr("添加故障模式"), m_store.lastError());
     refreshFailureModes();
+    refreshKpi();
+}
+
+void MainWindow::onEditFailureMode()
+{
+    QListWidgetItem* item = m_modeCards->currentItem();
+    if (!item || !m_store.isOpen())
+        return;
+    const QString id = item->data(Qt::UserRole).toString();
+    FailureModeRow current;
+    bool found = false;
+    for (const FailureModeRow& row : m_store.failureModes()) {
+        if (row.id == id) {
+            current = row;
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return;
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("编辑故障模式"));
+    auto* desc = new QLineEdit(current.description, &dlg);
+    auto* cause = new QLineEdit(current.cause, &dlg);
+    auto* local = new QLineEdit(current.localEffect, &dlg);
+    auto* higher = new QLineEdit(current.higherEffect, &dlg);
+    auto* finalEffect = new QLineEdit(current.finalEffect, &dlg);
+    auto* s = new QSpinBox(&dlg);
+    s->setRange(m_store.scale().minValue, m_store.scale().maxValue);
+    s->setValue(m_store.scale().clamp(current.severity));
+    auto* o = new QSpinBox(&dlg);
+    o->setRange(1, 10);
+    o->setValue(qBound(1, current.occurrence, 10));
+    auto* d = new QSpinBox(&dlg);
+    d->setRange(1, 10);
+    d->setValue(qBound(1, current.detection, 10));
+    auto* form = new QFormLayout;
+    form->addRow(tr("描述"), desc);
+    form->addRow(tr("故障原因"), cause);
+    form->addRow(tr("局部影响"), local);
+    form->addRow(tr("高一层次影响"), higher);
+    form->addRow(tr("最终影响"), finalEffect);
+    form->addRow(tr("严酷度 S"), s);
+    form->addRow(tr("发生度 O"), o);
+    form->addRow(tr("探测度 D"), d);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addLayout(form);
+    lay->addWidget(buttons);
+    if (dlg.exec() != QDialog::Accepted || desc->text().trimmed().isEmpty())
+        return;
+    if (!m_store.updateFailureMode(id, desc->text().trimmed(), s->value(), o->value(), d->value(),
+            cause->text().trimmed(), local->text().trimmed(), higher->text().trimmed(), finalEffect->text().trimmed())) {
+        QMessageBox::warning(this, tr("编辑故障模式"), m_store.lastError());
+        return;
+    }
+    refreshFailureModes();
+    for (int i = 0; i < m_modeCards->count(); ++i) {
+        if (m_modeCards->item(i)->data(Qt::UserRole).toString() == id) {
+            m_modeCards->setCurrentRow(i);
+            break;
+        }
+    }
+    refreshKpi();
 }
 
 void MainWindow::onDeleteFailureMode()
@@ -573,6 +672,7 @@ void MainWindow::onDeleteFailureMode()
         return;
     m_store.deleteFailureMode(item->data(Qt::UserRole).toString());
     refreshFailureModes();
+    refreshKpi();
 }
 
 void MainWindow::onImportExcel()
@@ -613,6 +713,52 @@ void MainWindow::onAddCcg()
         QStringLiteral("设计缺陷"), QString(), 0.1, QStringLiteral("#d62728"));
     if (!m_ccg->saveGroup(group))
         QMessageBox::warning(this, tr("共因失效组"), tr("保存失败"));
+    refreshCcg();
+}
+
+void MainWindow::onEditCcgMembers()
+{
+    if (!m_store.isOpen())
+        return;
+    const int row = m_ccgTable->currentRow();
+    if (row < 0 || !m_ccgTable->item(row, 0))
+        return;
+    m_ccg->ensureTables();
+    const QString groupId = m_ccgTable->item(row, 0)->data(Qt::UserRole).toString();
+    CCGGroup group;
+    if (!m_ccg->findGroupById(groupId, &group))
+        return;
+    group.causeIds = m_ccg->memberIdsForGroup(groupId);
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("编辑共因成员 — %1").arg(group.name));
+    auto* list = new QListWidget(&dlg);
+    list->setMinimumSize(420, 320);
+    for (const FailureModeRow& mode : m_store.failureModes()) {
+        const QString memberId = mode.causeId.isEmpty() ? mode.id : mode.causeId;
+        const QString label = mode.cause.isEmpty()
+            ? mode.description
+            : QStringLiteral("%1 — %2").arg(mode.description, mode.cause);
+        auto* item = new QListWidgetItem(label, list);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(group.causeIds.contains(memberId) ? Qt::Checked : Qt::Unchecked);
+        item->setData(Qt::UserRole, memberId);
+    }
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addWidget(new QLabel(tr("勾选纳入本组的故障原因。没有单独原因时使用故障模式本身。"), &dlg));
+    lay->addWidget(list, 1);
+    lay->addWidget(buttons);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    group.causeIds.clear();
+    for (int i = 0; i < list->count(); ++i) {
+        if (list->item(i)->checkState() == Qt::Checked)
+            group.causeIds.append(list->item(i)->data(Qt::UserRole).toString());
+    }
+    if (!m_ccg->saveGroup(group))
+        QMessageBox::warning(this, tr("共因失效组"), tr("保存成员失败"));
     refreshCcg();
 }
 

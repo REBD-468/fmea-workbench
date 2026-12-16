@@ -28,6 +28,7 @@ struct FailureModeRow {
     QString owner;
     QString code;
     QString cause;
+    QString causeId;
     QString localEffect;
     QString higherEffect;
     QString finalEffect;
@@ -71,6 +72,9 @@ public:
         int severity, int occurrence, int detection, const QString& cause = QString(),
         const QString& localEffect = QString(), const QString& higherEffect = QString(),
         const QString& finalEffect = QString());
+    bool updateFailureMode(const QString& id, const QString& description,
+        int severity, int occurrence, int detection, const QString& cause,
+        const QString& localEffect, const QString& higherEffect, const QString& finalEffect);
     bool deleteFailureMode(const QString& id);
     bool importExcel(const QString& filePath);
 
