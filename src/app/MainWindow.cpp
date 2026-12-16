@@ -13,12 +13,15 @@
 #include <QHash>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QSpinBox>
 #include <QSplitter>
+#include <utility>
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QTreeWidget>
@@ -62,6 +65,7 @@ void MainWindow::buildUi()
     auto* fmMenu = menuBar()->addMenu(tr("故障模式"));
     fmMenu->addAction(tr("添加"), this, &MainWindow::onAddFailureMode);
     fmMenu->addAction(tr("删除"), this, &MainWindow::onDeleteFailureMode);
+    fmMenu->addAction(tr("从 Excel 导入"), this, &MainWindow::onImportExcel);
     fmMenu->addAction(tr("记录 KPI 快照"), this, &MainWindow::onRecordKpi);
 
     auto* ccgMenu = menuBar()->addMenu(tr("共因失效"));
@@ -88,9 +92,28 @@ void MainWindow::buildUi()
     ccgDock->setWidget(m_ccgTable);
     addDockWidget(Qt::RightDockWidgetArea, ccgDock);
 
-    m_modes = new QTableWidget(0, 5);
-    m_modes->setHorizontalHeaderLabels({tr("描述"), tr("S"), tr("O"), tr("D"), tr("AP")});
-    m_modes->horizontalHeader()->setStretchLastSection(true);
+    const QString cardStyle = QStringLiteral(
+        "QListWidget::item { border: 1px solid #d0d7de; border-radius: 8px; margin: 4px; padding: 8px; background: #ffffff; }"
+        "QListWidget::item:selected { border-color: #0969da; background: #ddf4ff; }");
+    auto makeCards = [&](const QString& title) {
+        auto* box = new QWidget;
+        auto* lay = new QVBoxLayout(box);
+        lay->setContentsMargins(6, 6, 6, 6);
+        auto* label = new QLabel(title);
+        auto* list = new QListWidget;
+        list->setStyleSheet(cardStyle);
+        list->setSpacing(2);
+        lay->addWidget(label);
+        lay->addWidget(list, 1);
+        return std::pair<QWidget*, QListWidget*>(box, list);
+    };
+    auto modes = makeCards(tr("故障模式"));
+    auto causes = makeCards(tr("故障原因"));
+    auto effects = makeCards(tr("故障影响"));
+    m_modeCards = modes.second;
+    m_causeCards = causes.second;
+    m_effectCards = effects.second;
+    connect(m_modeCards, &QListWidget::currentRowChanged, this, &MainWindow::showModeCard);
 
     m_hTrend = new QCustomPlot;
     m_hGraph = m_hTrend->addGraph();
@@ -109,8 +132,12 @@ void MainWindow::buildUi()
     auto* charts = new QSplitter(Qt::Vertical);
     charts->addWidget(m_hTrend);
     charts->addWidget(m_soPlot);
+    auto* cards = new QSplitter(Qt::Horizontal);
+    cards->addWidget(modes.first);
+    cards->addWidget(causes.first);
+    cards->addWidget(effects.first);
     auto* center = new QSplitter(Qt::Horizontal);
-    center->addWidget(m_modes);
+    center->addWidget(cards);
     center->addWidget(charts);
     center->setStretchFactor(0, 2);
     center->setStretchFactor(1, 1);
@@ -211,18 +238,52 @@ void MainWindow::refreshPhases()
 
 void MainWindow::refreshFailureModes()
 {
+    m_modeCards->clear();
+    m_causeCards->clear();
+    m_effectCards->clear();
     const auto rows = m_store.failureModes();
-    m_modes->setRowCount(rows.size());
-    for (int i = 0; i < rows.size(); ++i) {
-        const FailureModeRow& row = rows.at(i);
-        auto* desc = new QTableWidgetItem(row.description);
-        desc->setData(Qt::UserRole, row.id);
-        m_modes->setItem(i, 0, desc);
-        m_modes->setItem(i, 1, new QTableWidgetItem(QString::number(row.severity)));
-        m_modes->setItem(i, 2, new QTableWidgetItem(QString::number(row.occurrence)));
-        m_modes->setItem(i, 3, new QTableWidgetItem(QString::number(row.detection)));
-        m_modes->setItem(i, 4, new QTableWidgetItem(row.ap));
+    for (const FailureModeRow& row : rows) {
+        const QString title = row.code.isEmpty()
+            ? row.description
+            : QStringLiteral("%1  %2").arg(row.code, row.description);
+        auto* item = new QListWidgetItem(QStringLiteral("%1\nS %2   O %3   D %4   %5")
+            .arg(title)
+            .arg(row.severity)
+            .arg(row.occurrence)
+            .arg(row.detection)
+            .arg(row.ap));
+        item->setData(Qt::UserRole, row.id);
+        item->setData(Qt::UserRole + 1, row.cause);
+        item->setData(Qt::UserRole + 2, row.localEffect);
+        item->setData(Qt::UserRole + 3, row.higherEffect);
+        item->setData(Qt::UserRole + 4, row.finalEffect);
+        m_modeCards->addItem(item);
     }
+    if (m_modeCards->count() > 0)
+        m_modeCards->setCurrentRow(0);
+}
+
+void MainWindow::showModeCard(int row)
+{
+    m_causeCards->clear();
+    m_effectCards->clear();
+    if (row < 0)
+        return;
+    QListWidgetItem* item = m_modeCards->item(row);
+    if (!item)
+        return;
+    const QString cause = item->data(Qt::UserRole + 1).toString();
+    if (!cause.isEmpty())
+        m_causeCards->addItem(cause);
+    const QString local = item->data(Qt::UserRole + 2).toString();
+    const QString higher = item->data(Qt::UserRole + 3).toString();
+    const QString finalEffect = item->data(Qt::UserRole + 4).toString();
+    if (!local.isEmpty())
+        m_effectCards->addItem(tr("局部：%1").arg(local));
+    if (!higher.isEmpty())
+        m_effectCards->addItem(tr("高一层次：%1").arg(higher));
+    if (!finalEffect.isEmpty())
+        m_effectCards->addItem(tr("最终：%1").arg(finalEffect));
 }
 
 void MainWindow::refreshCcg()
@@ -301,7 +362,9 @@ void MainWindow::onCloseProject()
     m_store.close();
     m_modules->clear();
     m_phases->clear();
-    m_modes->setRowCount(0);
+    m_modeCards->clear();
+    m_causeCards->clear();
+    m_effectCards->clear();
     m_ccgTable->setRowCount(0);
     refreshKpi();
     setProjectActionsEnabled(false);
@@ -477,7 +540,15 @@ void MainWindow::onAddFailureMode()
     d->setRange(1, 10);
     d->setValue(10);
     auto* form = new QFormLayout;
+    auto* cause = new QLineEdit(&dlg);
+    auto* local = new QLineEdit(&dlg);
+    auto* higher = new QLineEdit(&dlg);
+    auto* finalEffect = new QLineEdit(&dlg);
     form->addRow(tr("描述"), desc);
+    form->addRow(tr("故障原因"), cause);
+    form->addRow(tr("局部影响"), local);
+    form->addRow(tr("高一层次影响"), higher);
+    form->addRow(tr("最终影响"), finalEffect);
     form->addRow(tr("严酷度 S"), s);
     form->addRow(tr("发生度 O"), o);
     form->addRow(tr("探测度 D"), d);
@@ -489,18 +560,37 @@ void MainWindow::onAddFailureMode()
     lay->addWidget(buttons);
     if (dlg.exec() != QDialog::Accepted || desc->text().trimmed().isEmpty())
         return;
-    if (m_store.addFailureMode(owner, selectedPhaseNumber(), desc->text().trimmed(), s->value(), o->value(), d->value()).isEmpty())
+    if (m_store.addFailureMode(owner, selectedPhaseNumber(), desc->text().trimmed(), s->value(), o->value(), d->value(),
+            cause->text().trimmed(), local->text().trimmed(), higher->text().trimmed(), finalEffect->text().trimmed()).isEmpty())
         QMessageBox::warning(this, tr("添加故障模式"), m_store.lastError());
     refreshFailureModes();
 }
 
 void MainWindow::onDeleteFailureMode()
 {
-    const int row = m_modes->currentRow();
-    if (row < 0 || !m_modes->item(row, 0))
+    QListWidgetItem* item = m_modeCards->currentItem();
+    if (!item)
         return;
-    m_store.deleteFailureMode(m_modes->item(row, 0)->data(Qt::UserRole).toString());
+    m_store.deleteFailureMode(item->data(Qt::UserRole).toString());
     refreshFailureModes();
+}
+
+void MainWindow::onImportExcel()
+{
+    if (!m_store.isOpen())
+        return;
+    const QString path = QFileDialog::getOpenFileName(this, tr("从 Excel 导入"), QString(),
+        tr("Excel (*.xlsx)"));
+    if (path.isEmpty())
+        return;
+    if (QMessageBox::question(this, tr("从 Excel 导入"),
+            tr("将用工作簿重建当前项目的组成结构、任务阶段和故障模式。是否继续？")) != QMessageBox::Yes)
+        return;
+    if (!m_store.importExcel(path)) {
+        QMessageBox::warning(this, tr("从 Excel 导入"), m_store.lastError());
+        return;
+    }
+    refreshAll();
 }
 
 void MainWindow::onRecordKpi()

@@ -9,6 +9,8 @@ set(CMAKE_AUTOUIC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Sql PrintSupport)
 
+file(GLOB QXLSX_SOURCES CONFIGURE_DEPENDS third_party/QXlsx/source/*.cpp)
+
 if(MSVC)
     add_compile_options(/utf-8)
 endif()
@@ -40,7 +42,10 @@ add_executable(fmea-workbench WIN32
     src/app/main.cpp
     src/app/NewProjectDialog.cpp
     src/app/ProjectStore.cpp
+    src/app/ExcelFmeaImporter.cpp
+    src/app/qxlsx_moc.cpp
     src/app/MainWindow.cpp
+    ${QXLSX_SOURCES}
     src/ccg/CCGRepository.cpp
     third_party/qcustomplot/qcustomplot.cpp
     ${DOMAIN_SOURCES}
@@ -56,6 +61,8 @@ target_include_directories(fmea-workbench PRIVATE
     src/app
     src/ccg
     third_party/qcustomplot
+    third_party
+    third_party/QXlsx/header
 )
 
 target_compile_definitions(fmea-workbench PRIVATE
@@ -67,4 +74,5 @@ target_link_libraries(fmea-workbench PRIVATE
     Qt6::Widgets
     Qt6::Sql
     Qt6::PrintSupport
+    Qt6::CorePrivate
 )

@@ -1,4 +1,5 @@
 #include "ProjectStore.h"
+#include "ExcelFmeaImporter.h"
 
 #include "QtSharedOrm/BaseDbContext.h"
 #include "QtSharedOrm/FmeaKpiSnapshotRepositoryOrm.h"
@@ -525,9 +526,15 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
         return rows;
     QSqlQuery q(OrmManager::instance().database());
     q.prepare(QStringLiteral(
-        "SELECT id,description,owner,phaseNumber,severity,occurrence,detection,ap "
-        "FROM fmea_failure_event WHERE owner IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?) "
-        "ORDER BY description"));
+        "SELECT e.id,e.description,e.owner,e.phaseNumber,e.severity,e.occurrence,e.detection,e.ap,"
+        "e.failureModeCode,"
+        "(SELECT c.description FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),"
+        "ef.localEffect,ef.cascadingEffect,ef.finalEffect "
+        "FROM fmea_failure_event e "
+        "LEFT JOIN fmea_failure_effect ef ON ef.eventId=e.id "
+        "WHERE (e.parentId IS NULL OR e.parentId='') "
+        "AND e.owner IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?) "
+        "ORDER BY e.description"));
     q.addBindValue(m_uuid);
     if (!q.exec())
         return rows;
@@ -541,19 +548,29 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
         row.occurrence = q.value(5).toInt();
         row.detection = q.value(6).toInt();
         row.ap = q.value(7).toString();
+        row.code = q.value(8).toString();
+        row.cause = q.value(9).toString();
+        row.localEffect = q.value(10).toString();
+        row.higherEffect = q.value(11).toString();
+        row.finalEffect = q.value(12).toString();
         rows.push_back(row);
     }
     return rows;
 }
 
 QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, const QString& description,
-    int severity, int occurrence, int detection)
+    int severity, int occurrence, int detection, const QString& cause, const QString& localEffect,
+    const QString& higherEffect, const QString& finalEffect)
 {
     const int s = m_scale.clamp(severity);
     const int o = qBound(1, occurrence, 10);
     const int d = qBound(1, detection, 10);
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    QSqlQuery q(OrmManager::instance().database());
+    const QString ap = apFor(s, o, d);
+    QSqlDatabase db = OrmManager::instance().database();
+    if (!db.transaction())
+        return {};
+    QSqlQuery q(db);
     q.prepare(QStringLiteral(
         "INSERT INTO fmea_failure_event(id,description,owner,type,phaseNumber,severity,occurrence,detection,ap) "
         "VALUES(?,?,?,0,?,?,?,?,?)"));
@@ -564,12 +581,170 @@ QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, cons
     q.addBindValue(s);
     q.addBindValue(o);
     q.addBindValue(d);
-    q.addBindValue(apFor(s, o, d));
+    q.addBindValue(ap);
     if (!q.exec()) {
+        db.rollback();
         fail(q.lastError().text());
         return {};
     }
+    if (!cause.trimmed().isEmpty()) {
+        q.prepare(QStringLiteral(
+            "INSERT INTO fmea_failure_event(id,description,owner,type,parentId,phaseNumber,severity,occurrence,detection,ap) "
+            "VALUES(?,?,?,1,?,?,?,?,?,?)"));
+        q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        q.addBindValue(cause.trimmed());
+        q.addBindValue(owner);
+        q.addBindValue(id);
+        q.addBindValue(phaseNumber);
+        q.addBindValue(s);
+        q.addBindValue(o);
+        q.addBindValue(d);
+        q.addBindValue(ap);
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return {};
+        }
+    }
+    if (!localEffect.isEmpty() || !higherEffect.isEmpty() || !finalEffect.isEmpty()) {
+        q.prepare(QStringLiteral(
+            "INSERT INTO fmea_failure_effect(id,eventId,description,localEffect,cascadingEffect,finalEffect,severity) "
+            "VALUES(?,?,?,?,?,?,?)"));
+        q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        q.addBindValue(id);
+        q.addBindValue(localEffect);
+        q.addBindValue(localEffect);
+        q.addBindValue(higherEffect);
+        q.addBindValue(finalEffect);
+        q.addBindValue(s);
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return {};
+        }
+    }
+    if (!db.commit()) {
+        fail(db.lastError().text());
+        return {};
+    }
     return id;
+}
+
+bool ProjectStore::importExcel(const QString& filePath)
+{
+    const ExcelFmeaBook book = readFmeaWorkbook(filePath, m_scale);
+    if (!book.ok) {
+        fail(book.error);
+        return false;
+    }
+    QSqlDatabase db = OrmManager::instance().database();
+    if (!db.transaction())
+        return false;
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral(
+        "DELETE FROM fmea_failure_event WHERE owner IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?)"));
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        db.rollback();
+        fail(q.lastError().text());
+        return false;
+    }
+    q.prepare(QStringLiteral(
+        "DELETE FROM RBDPhaseTask WHERE module_uuid IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?)"));
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        db.rollback();
+        fail(q.lastError().text());
+        return false;
+    }
+    q.prepare(QStringLiteral("DELETE FROM ReliabilityModule WHERE project_uuid=?"));
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        db.rollback();
+        fail(q.lastError().text());
+        return false;
+    }
+    for (const ExcelModule& node : book.modules) {
+        if (insertModule(node.parentUuid, node.name, node.showId, node.uuid).isEmpty()) {
+            db.rollback();
+            return false;
+        }
+    }
+    for (const ExcelPhase& phase : book.phases) {
+        q.prepare(QStringLiteral(
+            "INSERT INTO RBDPhaseTask(task_id,module_uuid,enable,task_phase,task_name,task_describe,task_time) "
+            "VALUES(?,?,1,?,?,?,1)"));
+        q.addBindValue(phase.taskId);
+        q.addBindValue(phase.moduleUuid);
+        q.addBindValue(phase.phase);
+        q.addBindValue(phase.name);
+        q.addBindValue(QString());
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return false;
+        }
+    }
+    for (const ExcelFailureMode& fm : book.modes) {
+        const QString ap = apFor(fm.severity, fm.occurrence, fm.detection);
+        q.prepare(QStringLiteral(
+            "INSERT INTO fmea_failure_event(id,description,owner,type,phaseNumber,severity,occurrence,detection,ap,failureModeCode) "
+            "VALUES(?,?,?,0,?,?,?,?,?,?)"));
+        q.addBindValue(fm.id);
+        q.addBindValue(fm.description);
+        q.addBindValue(fm.owner);
+        q.addBindValue(fm.phaseNumber);
+        q.addBindValue(fm.severity);
+        q.addBindValue(fm.occurrence);
+        q.addBindValue(fm.detection);
+        q.addBindValue(ap);
+        q.addBindValue(fm.code);
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return false;
+        }
+        if (!fm.cause.trimmed().isEmpty()) {
+            q.prepare(QStringLiteral(
+                "INSERT INTO fmea_failure_event(id,description,owner,type,parentId,phaseNumber,severity,occurrence,detection,ap) "
+                "VALUES(?,?,?,1,?,?,?,?,?,?)"));
+            q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            q.addBindValue(fm.cause.trimmed());
+            q.addBindValue(fm.owner);
+            q.addBindValue(fm.id);
+            q.addBindValue(fm.phaseNumber);
+            q.addBindValue(fm.severity);
+            q.addBindValue(fm.occurrence);
+            q.addBindValue(fm.detection);
+            q.addBindValue(ap);
+            if (!q.exec()) {
+                db.rollback();
+                fail(q.lastError().text());
+                return false;
+            }
+        }
+        if (!fm.localEffect.isEmpty() || !fm.higherEffect.isEmpty() || !fm.finalEffect.isEmpty()) {
+            q.prepare(QStringLiteral(
+                "INSERT INTO fmea_failure_effect(id,eventId,localEffect,cascadingEffect,finalEffect,severity) "
+                "VALUES(?,?,?,?,?,?)"));
+            q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            q.addBindValue(fm.id);
+            q.addBindValue(fm.localEffect);
+            q.addBindValue(fm.higherEffect);
+            q.addBindValue(fm.finalEffect);
+            q.addBindValue(fm.severity);
+            if (!q.exec()) {
+                db.rollback();
+                fail(q.lastError().text());
+                return false;
+            }
+        }
+    }
+    if (!db.commit()) {
+        fail(db.lastError().text());
+        return false;
+    }
+    return true;
 }
 
 bool ProjectStore::deleteFailureMode(const QString& id)

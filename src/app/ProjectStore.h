@@ -26,6 +26,11 @@ struct FailureModeRow {
     QString id;
     QString description;
     QString owner;
+    QString code;
+    QString cause;
+    QString localEffect;
+    QString higherEffect;
+    QString finalEffect;
     int phaseNumber = -1;
     int severity = 1;
     int occurrence = 1;
@@ -63,8 +68,11 @@ public:
 
     QVector<FailureModeRow> failureModes() const;
     QString addFailureMode(const QString& owner, int phaseNumber, const QString& description,
-        int severity, int occurrence, int detection);
+        int severity, int occurrence, int detection, const QString& cause = QString(),
+        const QString& localEffect = QString(), const QString& higherEffect = QString(),
+        const QString& finalEffect = QString());
     bool deleteFailureMode(const QString& id);
+    bool importExcel(const QString& filePath);
 
     bool recordKpiSnapshot();
 

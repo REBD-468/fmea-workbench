@@ -24,9 +24,11 @@ D:\Qt\6.8.3\msvc2022_64\bin\windeployqt.exe build\Release\fmea-workbench.exe
 - 新建 / 打开 `.proj`（SQLite）。新建时选择军用（GJB/Z 1391）或 SOD（AIAG-VDA），写入 `project_memo.fmea_severity_scale`
 - 组成结构的添加、重命名、删除，以及 JSON 结构快照导入 / 导出
 - 任务阶段的添加、编辑、删除，以及 JSON 任务快照导入 / 导出（不包含 RBD 拓扑）
-- 故障模式清单（严酷度按所选体系夹紧），共因失效组，KPI 快照
+- 故障模式三列卡片：模式、原因、影响。严酷度按所选体系夹紧
+- 从业务 Excel 导入组成结构、任务阶段和故障模式。列位置与 ReliabilityLab 的 `excel_fmea_to_snapshots.py` 一致：A 编码、B 产品、E 故障模式、F 原因、G 任务阶段、H/I/K 局部与高一层次和最终影响、L 严酷度、M 发生度。表头里有这些中文名时按表头对齐
+- 共因失效组，KPI 快照
 - QCustomPlot：H 级数量趋势、最近一次快照的 S–O 散点
 
 ## 尚未迁入
 
-原工作台里的卡片式故障模式编辑器（`CFailureEventTreeWidget`）和 Excel 三表导入仍留在 ReliabilityLab。它们和组成树、任务树绑在插件消息与 RBD 上，下一步再按菜单动作逐段接进来。
+原工作台的 `CFailureEventTreeWidget`（约 1.4 万行，含完整性检查、模板规则和停靠编辑）仍留在 ReliabilityLab。当前卡片是独立宿主里的三列视图，读写同一套 `fmea_failure_event` / `fmea_failure_effect` 表。

@@ -7,6 +7,7 @@
 class QTreeWidget;
 class QTreeWidgetItem;
 class QTableWidget;
+class QListWidget;
 class QCustomPlot;
 class QCPGraph;
 class CCGRepository;
@@ -45,6 +46,8 @@ private:
     void onImportPhases();
     void onAddFailureMode();
     void onDeleteFailureMode();
+    void onImportExcel();
+    void showModeCard(int row);
     void onRecordKpi();
     void onAddCcg();
     void onDeleteCcg();
@@ -53,7 +56,9 @@ private:
     CCGRepository* m_ccg = nullptr;
     QTreeWidget* m_modules = nullptr;
     QTreeWidget* m_phases = nullptr;
-    QTableWidget* m_modes = nullptr;
+    QListWidget* m_modeCards = nullptr;
+    QListWidget* m_causeCards = nullptr;
+    QListWidget* m_effectCards = nullptr;
     QTableWidget* m_ccgTable = nullptr;
     QCustomPlot* m_hTrend = nullptr;
     QCustomPlot* m_soPlot = nullptr;
