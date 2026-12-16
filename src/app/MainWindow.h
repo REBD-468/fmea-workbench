@@ -4,7 +4,12 @@
 
 #include <QMainWindow>
 
+class QComboBox;
 class QDockWidget;
+class QLabel;
+class QLineEdit;
+class QPlainTextEdit;
+class QSpinBox;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QTableWidget;
@@ -47,6 +52,9 @@ private:
     void onImportPhases();
     void onAddFailureMode();
     void onEditFailureMode();
+    void onSaveEditor();
+    void onProbChanged(const QString& text);
+    void fillEditor(int row);
     void onDeleteFailureMode();
     void onImportExcel();
     void onEditTemplateRules();
@@ -67,6 +75,20 @@ private:
     QTableWidget* m_ccgTable = nullptr;
     QTableWidget* m_integrity = nullptr;
     QDockWidget* m_integrityDock = nullptr;
+    QDockWidget* m_editorDock = nullptr;
+    QLineEdit* m_editDesc = nullptr;
+    QLineEdit* m_editCause = nullptr;
+    QLineEdit* m_editLocal = nullptr;
+    QLineEdit* m_editHigher = nullptr;
+    QLineEdit* m_editFinal = nullptr;
+    QPlainTextEdit* m_editRationale = nullptr;
+    QSpinBox* m_editS = nullptr;
+    QSpinBox* m_editO = nullptr;
+    QSpinBox* m_editD = nullptr;
+    QComboBox* m_editProb = nullptr;
+    QLabel* m_probLabel = nullptr;
+    QString m_editorId;
+    bool m_fillingEditor = false;
     QCustomPlot* m_hTrend = nullptr;
     QCustomPlot* m_soPlot = nullptr;
     QCustomPlot* m_hazard = nullptr;

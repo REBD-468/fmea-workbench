@@ -23,6 +23,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScrollArea>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -102,6 +105,51 @@ void MainWindow::buildUi()
     auto* ccgDock = new QDockWidget(tr("共因失效组"), this);
     ccgDock->setWidget(m_ccgTable);
     addDockWidget(Qt::RightDockWidgetArea, ccgDock);
+
+    m_editDesc = new QLineEdit;
+    m_editCause = new QLineEdit;
+    m_editLocal = new QLineEdit;
+    m_editHigher = new QLineEdit;
+    m_editFinal = new QLineEdit;
+    m_editRationale = new QPlainTextEdit;
+    m_editRationale->setPlaceholderText(tr("高严酷度建议填写"));
+    m_editRationale->setFixedHeight(72);
+    m_editS = new QSpinBox;
+    m_editO = new QSpinBox;
+    m_editO->setRange(1, 10);
+    m_editD = new QSpinBox;
+    m_editD->setRange(1, 10);
+    m_editProb = new QComboBox;
+    for (char letter = 'A'; letter <= 'E'; ++letter)
+        m_editProb->addItem(QString(QChar(QLatin1Char(letter))));
+    connect(m_editProb, &QComboBox::currentTextChanged, this, &MainWindow::onProbChanged);
+    m_probLabel = new QLabel(tr("危险可能性"));
+    auto* editorForm = new QFormLayout;
+    editorForm->addRow(tr("描述"), m_editDesc);
+    editorForm->addRow(tr("故障原因"), m_editCause);
+    editorForm->addRow(tr("局部影响"), m_editLocal);
+    editorForm->addRow(tr("高一层次影响"), m_editHigher);
+    editorForm->addRow(tr("最终影响"), m_editFinal);
+    editorForm->addRow(tr("严酷度依据"), m_editRationale);
+    editorForm->addRow(tr("严酷度 S"), m_editS);
+    editorForm->addRow(tr("发生度 O"), m_editO);
+    editorForm->addRow(tr("探测度 D"), m_editD);
+    editorForm->addRow(m_probLabel, m_editProb);
+    auto* saveEditor = new QPushButton(tr("保存"));
+    connect(saveEditor, &QPushButton::clicked, this, &MainWindow::onSaveEditor);
+    auto* editorPage = new QWidget;
+    auto* editorLay = new QVBoxLayout(editorPage);
+    editorLay->addLayout(editorForm);
+    editorLay->addWidget(saveEditor);
+    editorLay->addStretch(1);
+    auto* editorScroll = new QScrollArea;
+    editorScroll->setWidgetResizable(true);
+    editorScroll->setWidget(editorPage);
+    m_editorDock = new QDockWidget(tr("卡片编辑"), this);
+    m_editorDock->setWidget(editorScroll);
+    addDockWidget(Qt::RightDockWidgetArea, m_editorDock);
+    tabifyDockWidget(ccgDock, m_editorDock);
+    m_editorDock->raise();
 
     m_integrity = new QTableWidget(0, 5);
     m_integrity->setHorizontalHeaderLabels({tr("级别"), tr("阶段"), tr("组成"), tr("对象"), tr("问题")});
@@ -310,11 +358,11 @@ void MainWindow::showModeCard(int row)
 {
     m_causeCards->clear();
     m_effectCards->clear();
-    if (row < 0)
+    if (row < 0 || !m_modeCards->item(row)) {
+        fillEditor(-1);
         return;
+    }
     QListWidgetItem* item = m_modeCards->item(row);
-    if (!item)
-        return;
     const QString cause = item->data(Qt::UserRole + 1).toString();
     if (!cause.isEmpty())
         m_causeCards->addItem(cause);
@@ -327,6 +375,7 @@ void MainWindow::showModeCard(int row)
         m_effectCards->addItem(tr("高一层次：%1").arg(higher));
     if (!finalEffect.isEmpty())
         m_effectCards->addItem(tr("最终：%1").arg(finalEffect));
+    fillEditor(row);
 }
 
 void MainWindow::refreshCcg()
@@ -427,6 +476,7 @@ void MainWindow::onCloseProject()
     m_effectCards->clear();
     m_ccgTable->setRowCount(0);
     m_integrity->setRowCount(0);
+    fillEditor(-1);
     refreshKpi();
     setProjectActionsEnabled(false);
     setWindowTitle(tr("FMEA Workbench"));
@@ -663,64 +713,80 @@ void MainWindow::onAddFailureMode()
     refreshKpi();
 }
 
-void MainWindow::onEditFailureMode()
+void MainWindow::onProbChanged(const QString& text)
 {
-    QListWidgetItem* item = m_modeCards->currentItem();
-    if (!item || !m_store.isOpen())
+    if (m_fillingEditor || !m_editO)
         return;
-    const QString id = item->data(Qt::UserRole).toString();
+    m_editO->setValue(occurrenceForProb(text, m_editO->value()));
+}
+
+void MainWindow::fillEditor(int row)
+{
+    m_fillingEditor = true;
+    const bool open = m_store.isOpen() && row >= 0 && m_modeCards->item(row);
+    const bool military = open && m_store.scale().kind == FmeaSeverityScale::Kind::GjbZ1391;
+    m_editS->setRange(open ? m_store.scale().minValue : 1, open ? m_store.scale().maxValue : 10);
+    m_editProb->setVisible(military);
+    m_probLabel->setVisible(military);
+    if (!open) {
+        m_editorId.clear();
+        m_editDesc->clear();
+        m_editCause->clear();
+        m_editLocal->clear();
+        m_editHigher->clear();
+        m_editFinal->clear();
+        m_editRationale->clear();
+        m_fillingEditor = false;
+        return;
+    }
+    const QString id = m_modeCards->item(row)->data(Qt::UserRole).toString();
     FailureModeRow current;
-    bool found = false;
-    for (const FailureModeRow& row : m_store.failureModes()) {
-        if (row.id == id) {
-            current = row;
-            found = true;
+    for (const FailureModeRow& mode : m_store.failureModes()) {
+        if (mode.id == id) {
+            current = mode;
             break;
         }
     }
-    if (!found)
+    m_editorId = current.id;
+    m_editDesc->setText(current.description);
+    m_editCause->setText(current.cause);
+    m_editLocal->setText(current.localEffect);
+    m_editHigher->setText(current.higherEffect);
+    m_editFinal->setText(current.finalEffect);
+    m_editRationale->setPlainText(current.severityRationale);
+    m_editS->setValue(m_store.scale().clamp(current.severity));
+    m_editO->setValue(qBound(1, current.occurrence, 10));
+    m_editD->setValue(qBound(1, current.detection, 10));
+    const int probIndex = m_editProb->findText(current.probLevel.trimmed().toUpper().left(1));
+    m_editProb->setCurrentIndex(probIndex >= 0 ? probIndex : 0);
+    m_fillingEditor = false;
+}
+
+void MainWindow::onEditFailureMode()
+{
+    if (!m_modeCards->currentItem())
         return;
-    QDialog dlg(this);
-    dlg.setWindowTitle(tr("编辑故障模式"));
-    auto* desc = new QLineEdit(current.description, &dlg);
-    auto* cause = new QLineEdit(current.cause, &dlg);
-    auto* local = new QLineEdit(current.localEffect, &dlg);
-    auto* higher = new QLineEdit(current.higherEffect, &dlg);
-    auto* finalEffect = new QLineEdit(current.finalEffect, &dlg);
-    auto* s = new QSpinBox(&dlg);
-    s->setRange(m_store.scale().minValue, m_store.scale().maxValue);
-    s->setValue(m_store.scale().clamp(current.severity));
-    auto* o = new QSpinBox(&dlg);
-    o->setRange(1, 10);
-    o->setValue(qBound(1, current.occurrence, 10));
-    auto* d = new QSpinBox(&dlg);
-    d->setRange(1, 10);
-    d->setValue(qBound(1, current.detection, 10));
-    auto* form = new QFormLayout;
-    form->addRow(tr("描述"), desc);
-    form->addRow(tr("故障原因"), cause);
-    form->addRow(tr("局部影响"), local);
-    form->addRow(tr("高一层次影响"), higher);
-    form->addRow(tr("最终影响"), finalEffect);
-    form->addRow(tr("严酷度 S"), s);
-    form->addRow(tr("发生度 O"), o);
-    form->addRow(tr("探测度 D"), d);
-    QComboBox* prob = nullptr;
-    if (m_store.scale().kind == FmeaSeverityScale::Kind::GjbZ1391)
-        prob = addMilitaryProb(form, o, current.probLevel, &dlg);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    auto* lay = new QVBoxLayout(&dlg);
-    lay->addLayout(form);
-    lay->addWidget(buttons);
-    if (dlg.exec() != QDialog::Accepted || desc->text().trimmed().isEmpty())
+    m_editorDock->show();
+    m_editorDock->raise();
+    m_editDesc->setFocus();
+}
+
+void MainWindow::onSaveEditor()
+{
+    if (m_editorId.isEmpty() || !m_store.isOpen())
         return;
-    const QString level = prob ? prob->currentText() : QString();
-    const int occurrence = prob ? occurrenceForProb(level, o->value()) : o->value();
-    if (!m_store.updateFailureMode(id, desc->text().trimmed(), s->value(), occurrence, d->value(),
-            cause->text().trimmed(), local->text().trimmed(), higher->text().trimmed(), finalEffect->text().trimmed(), level)) {
-        QMessageBox::warning(this, tr("编辑故障模式"), m_store.lastError());
+    if (m_editDesc->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, tr("卡片编辑"), tr("描述不能为空"));
+        return;
+    }
+    const bool military = m_editProb->isVisible();
+    const QString level = military ? m_editProb->currentText() : QString();
+    const int occurrence = military ? occurrenceForProb(level, m_editO->value()) : m_editO->value();
+    const QString id = m_editorId;
+    if (!m_store.updateFailureMode(id, m_editDesc->text().trimmed(), m_editS->value(), occurrence, m_editD->value(),
+            m_editCause->text().trimmed(), m_editLocal->text().trimmed(), m_editHigher->text().trimmed(),
+            m_editFinal->text().trimmed(), level, m_editRationale->toPlainText().trimmed())) {
+        QMessageBox::warning(this, tr("卡片编辑"), m_store.lastError());
         return;
     }
     refreshFailureModes();
@@ -731,6 +797,7 @@ void MainWindow::onEditFailureMode()
         }
     }
     refreshKpi();
+    statusBar()->showMessage(tr("已保存故障模式"));
 }
 
 void MainWindow::onDeleteFailureMode()

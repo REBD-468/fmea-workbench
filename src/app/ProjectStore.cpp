@@ -532,7 +532,7 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
         "e.failureModeCode,"
         "(SELECT c.description FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),"
         "(SELECT c.id FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),"
-        "ef.localEffect,ef.cascadingEffect,ef.finalEffect,IFNULL(e.probLevel,'') "
+        "ef.localEffect,ef.cascadingEffect,ef.finalEffect,IFNULL(e.probLevel,''),IFNULL(ef.severityRationale,'') "
         "FROM fmea_failure_event e "
         "LEFT JOIN fmea_failure_effect ef ON ef.eventId=e.id "
         "WHERE (e.parentId IS NULL OR e.parentId='') "
@@ -558,6 +558,7 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
         row.higherEffect = q.value(12).toString();
         row.finalEffect = q.value(13).toString();
         row.probLevel = q.value(14).toString();
+        row.severityRationale = q.value(15).toString();
         rows.push_back(row);
     }
     return rows;
@@ -587,7 +588,8 @@ bool ProjectStore::stampMilitaryRisk(QSqlQuery& query, const QString& id, int se
 
 QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, const QString& description,
     int severity, int occurrence, int detection, const QString& cause, const QString& localEffect,
-    const QString& higherEffect, const QString& finalEffect, const QString& probLevel)
+    const QString& higherEffect, const QString& finalEffect, const QString& probLevel,
+    const QString& severityRationale)
 {
     const int s = m_scale.clamp(severity);
     const int o = qBound(1, occurrence, 10);
@@ -636,10 +638,10 @@ QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, cons
             return {};
         }
     }
-    if (!localEffect.isEmpty() || !higherEffect.isEmpty() || !finalEffect.isEmpty()) {
+    if (!localEffect.isEmpty() || !higherEffect.isEmpty() || !finalEffect.isEmpty() || !severityRationale.trimmed().isEmpty()) {
         q.prepare(QStringLiteral(
-            "INSERT INTO fmea_failure_effect(id,eventId,description,localEffect,cascadingEffect,finalEffect,severity) "
-            "VALUES(?,?,?,?,?,?,?)"));
+            "INSERT INTO fmea_failure_effect(id,eventId,description,localEffect,cascadingEffect,finalEffect,severity,localSeverity,cascadingSeverity,severityRationale) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)"));
         q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
         q.addBindValue(id);
         q.addBindValue(localEffect);
@@ -647,6 +649,9 @@ QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, cons
         q.addBindValue(higherEffect);
         q.addBindValue(finalEffect);
         q.addBindValue(s);
+        q.addBindValue(s);
+        q.addBindValue(s);
+        q.addBindValue(severityRationale.trimmed());
         if (!q.exec()) {
             db.rollback();
             fail(q.lastError().text());
@@ -791,8 +796,8 @@ bool ProjectStore::importExcel(const QString& filePath)
 
 bool ProjectStore::updateFailureMode(const QString& id, const QString& description,
     int severity, int occurrence, int detection, const QString& cause,
-    const QString& localEffect, const QString& higherEffect, const QString& finalEffect,
-    const QString& probLevel)
+    const QString& localEffect,     const QString& higherEffect, const QString& finalEffect,
+    const QString& probLevel, const QString& severityRationale)
 {
     const int s = m_scale.clamp(severity);
     const int o = qBound(1, occurrence, 10);
@@ -880,7 +885,9 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
     QString effectId;
     if (q.exec() && q.next())
         effectId = q.value(0).toString();
-    if (localEffect.isEmpty() && higherEffect.isEmpty() && finalEffect.isEmpty()) {
+    const bool keepEffect = !localEffect.isEmpty() || !higherEffect.isEmpty() || !finalEffect.isEmpty()
+        || !severityRationale.trimmed().isEmpty();
+    if (!keepEffect) {
         if (!effectId.isEmpty()) {
             q.prepare(QStringLiteral("DELETE FROM fmea_failure_effect WHERE id=?"));
             q.addBindValue(effectId);
@@ -892,11 +899,16 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
         }
     } else if (!effectId.isEmpty()) {
         q.prepare(QStringLiteral(
-            "UPDATE fmea_failure_effect SET localEffect=?, cascadingEffect=?, finalEffect=?, severity=? WHERE id=?"));
+            "UPDATE fmea_failure_effect SET description=?, localEffect=?, cascadingEffect=?, finalEffect=?, severity=?, "
+            "localSeverity=?, cascadingSeverity=?, severityRationale=? WHERE id=?"));
+        q.addBindValue(localEffect);
         q.addBindValue(localEffect);
         q.addBindValue(higherEffect);
         q.addBindValue(finalEffect);
         q.addBindValue(s);
+        q.addBindValue(s);
+        q.addBindValue(s);
+        q.addBindValue(severityRationale.trimmed());
         q.addBindValue(effectId);
         if (!q.exec()) {
             db.rollback();
@@ -905,8 +917,8 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
         }
     } else {
         q.prepare(QStringLiteral(
-            "INSERT INTO fmea_failure_effect(id,eventId,description,localEffect,cascadingEffect,finalEffect,severity) "
-            "VALUES(?,?,?,?,?,?,?)"));
+            "INSERT INTO fmea_failure_effect(id,eventId,description,localEffect,cascadingEffect,finalEffect,severity,localSeverity,cascadingSeverity,severityRationale) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)"));
         q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
         q.addBindValue(id);
         q.addBindValue(localEffect);
@@ -914,6 +926,9 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
         q.addBindValue(higherEffect);
         q.addBindValue(finalEffect);
         q.addBindValue(s);
+        q.addBindValue(s);
+        q.addBindValue(s);
+        q.addBindValue(severityRationale.trimmed());
         if (!q.exec()) {
             db.rollback();
             fail(q.lastError().text());
