@@ -2,6 +2,7 @@
 
 #include "core/Domain/FmeaSeverityScale.h"
 
+#include <QSqlQuery>
 #include <QString>
 #include <QVector>
 #include <QPointF>
@@ -37,6 +38,7 @@ struct FailureModeRow {
     int occurrence = 1;
     int detection = 10;
     QString ap;
+    QString probLevel;
 };
 
 class ProjectStore
@@ -71,10 +73,11 @@ public:
     QString addFailureMode(const QString& owner, int phaseNumber, const QString& description,
         int severity, int occurrence, int detection, const QString& cause = QString(),
         const QString& localEffect = QString(), const QString& higherEffect = QString(),
-        const QString& finalEffect = QString());
+        const QString& finalEffect = QString(), const QString& probLevel = QString());
     bool updateFailureMode(const QString& id, const QString& description,
         int severity, int occurrence, int detection, const QString& cause,
-        const QString& localEffect, const QString& higherEffect, const QString& finalEffect);
+        const QString& localEffect, const QString& higherEffect, const QString& finalEffect,
+        const QString& probLevel = QString());
     bool deleteFailureMode(const QString& id);
     bool importExcel(const QString& filePath);
 
@@ -87,6 +90,8 @@ private:
     QString nextShowId(const QString& parentUuid) const;
     QStringList subtree(const QString& uuid) const;
     QString apFor(int severity, int occurrence, int detection) const;
+    bool stampMilitaryRisk(QSqlQuery& query, const QString& id, int severity, int occurrence,
+        const QString& explicitLevel);
     void fail(const QString& text);
 
     bool m_open = false;

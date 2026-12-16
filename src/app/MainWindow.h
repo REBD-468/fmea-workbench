@@ -4,6 +4,7 @@
 
 #include <QMainWindow>
 
+class QDockWidget;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QTableWidget;
@@ -48,6 +49,8 @@ private:
     void onEditFailureMode();
     void onDeleteFailureMode();
     void onImportExcel();
+    void onEditTemplateRules();
+    void onCheckIntegrity();
     void showModeCard(int row);
     void onRecordKpi();
     void onAddCcg();
@@ -62,6 +65,8 @@ private:
     QListWidget* m_causeCards = nullptr;
     QListWidget* m_effectCards = nullptr;
     QTableWidget* m_ccgTable = nullptr;
+    QTableWidget* m_integrity = nullptr;
+    QDockWidget* m_integrityDock = nullptr;
     QCustomPlot* m_hTrend = nullptr;
     QCustomPlot* m_soPlot = nullptr;
     QCustomPlot* m_hazard = nullptr;

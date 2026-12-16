@@ -1,7 +1,9 @@
 #include "ProjectStore.h"
 #include "ExcelFmeaImporter.h"
+#include "FmeaMilitaryRisk.h"
 
 #include "QtSharedOrm/BaseDbContext.h"
+#include "QtSharedOrm/FmeaTemplateRuleRepositoryOrm.h"
 #include "QtSharedOrm/FmeaKpiSnapshotRepositoryOrm.h"
 #include "QtSharedOrm/OrmManager.h"
 #include "QtSharedOrm/ProjectMetaRepository.h"
@@ -530,7 +532,7 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
         "e.failureModeCode,"
         "(SELECT c.description FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),"
         "(SELECT c.id FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),"
-        "ef.localEffect,ef.cascadingEffect,ef.finalEffect "
+        "ef.localEffect,ef.cascadingEffect,ef.finalEffect,IFNULL(e.probLevel,'') "
         "FROM fmea_failure_event e "
         "LEFT JOIN fmea_failure_effect ef ON ef.eventId=e.id "
         "WHERE (e.parentId IS NULL OR e.parentId='') "
@@ -555,14 +557,37 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
         row.localEffect = q.value(11).toString();
         row.higherEffect = q.value(12).toString();
         row.finalEffect = q.value(13).toString();
+        row.probLevel = q.value(14).toString();
         rows.push_back(row);
     }
     return rows;
 }
 
+bool ProjectStore::stampMilitaryRisk(QSqlQuery& query, const QString& id, int severity, int occurrence,
+    const QString& explicitLevel)
+{
+    if (m_scale.kind != FmeaSeverityScale::Kind::GjbZ1391)
+        return true;
+    QString level = explicitLevel.trimmed().toUpper();
+    if (level.size() != 1 || level.at(0) < QChar(u'A') || level.at(0) > QChar(u'E')) {
+        static const char kBand[] = {'A', 'A', 'B', 'B', 'C', 'C', 'D', 'D', 'E', 'E'};
+        level = QChar(QLatin1Char(kBand[qBound(1, occurrence, 10) - 1]));
+    }
+    const int risk = FmeaMilitaryRisk::defaultRiskIndex(level.at(0).toLatin1(), qBound(1, severity, 4));
+    query.prepare(QStringLiteral("UPDATE fmea_failure_event SET probLevel=?, riskIndex=? WHERE id=?"));
+    query.addBindValue(level);
+    query.addBindValue(risk);
+    query.addBindValue(id);
+    if (!query.exec()) {
+        fail(query.lastError().text());
+        return false;
+    }
+    return true;
+}
+
 QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, const QString& description,
     int severity, int occurrence, int detection, const QString& cause, const QString& localEffect,
-    const QString& higherEffect, const QString& finalEffect)
+    const QString& higherEffect, const QString& finalEffect, const QString& probLevel)
 {
     const int s = m_scale.clamp(severity);
     const int o = qBound(1, occurrence, 10);
@@ -584,16 +609,18 @@ QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, cons
     q.addBindValue(o);
     q.addBindValue(d);
     q.addBindValue(ap);
-    if (!q.exec()) {
+    if (!q.exec() || !stampMilitaryRisk(q, id, s, o, probLevel)) {
         db.rollback();
-        fail(q.lastError().text());
+        if (m_error.isEmpty())
+            fail(q.lastError().text());
         return {};
     }
     if (!cause.trimmed().isEmpty()) {
         q.prepare(QStringLiteral(
             "INSERT INTO fmea_failure_event(id,description,owner,type,parentId,phaseNumber,severity,occurrence,detection,ap) "
             "VALUES(?,?,?,1,?,?,?,?,?,?)"));
-        q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        const QString causeId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        q.addBindValue(causeId);
         q.addBindValue(cause.trimmed());
         q.addBindValue(owner);
         q.addBindValue(id);
@@ -602,9 +629,10 @@ QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, cons
         q.addBindValue(o);
         q.addBindValue(d);
         q.addBindValue(ap);
-        if (!q.exec()) {
+        if (!q.exec() || !stampMilitaryRisk(q, causeId, s, o, probLevel)) {
             db.rollback();
-            fail(q.lastError().text());
+            if (m_error.isEmpty())
+                fail(q.lastError().text());
             return {};
         }
     }
@@ -634,7 +662,16 @@ QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, cons
 
 bool ProjectStore::importExcel(const QString& filePath)
 {
-    const ExcelFmeaBook book = readFmeaWorkbook(filePath, m_scale);
+    QVector<ExcelColumnRule> columnRules;
+    FmeaTemplateRuleRepositoryOrm rules;
+    for (const FmeaTemplateRule& rule : rules.listByTemplate(QStringLiteral("ExcelFMEA"))) {
+        ExcelColumnRule column;
+        column.key = QString::fromStdString(rule.semanticLabel);
+        column.header = QString::fromStdString(rule.sourceField);
+        column.enabled = rule.enabled;
+        columnRules.push_back(column);
+    }
+    const ExcelFmeaBook book = readFmeaWorkbook(filePath, m_scale, columnRules);
     if (!book.ok) {
         fail(book.error);
         return false;
@@ -701,16 +738,18 @@ bool ProjectStore::importExcel(const QString& filePath)
         q.addBindValue(fm.detection);
         q.addBindValue(ap);
         q.addBindValue(fm.code);
-        if (!q.exec()) {
+        if (!q.exec() || !stampMilitaryRisk(q, fm.id, fm.severity, fm.occurrence, fm.probLevel)) {
             db.rollback();
-            fail(q.lastError().text());
+            if (m_error.isEmpty())
+                fail(q.lastError().text());
             return false;
         }
         if (!fm.cause.trimmed().isEmpty()) {
             q.prepare(QStringLiteral(
                 "INSERT INTO fmea_failure_event(id,description,owner,type,parentId,phaseNumber,severity,occurrence,detection,ap) "
                 "VALUES(?,?,?,1,?,?,?,?,?,?)"));
-            q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            const QString causeId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            q.addBindValue(causeId);
             q.addBindValue(fm.cause.trimmed());
             q.addBindValue(fm.owner);
             q.addBindValue(fm.id);
@@ -719,9 +758,10 @@ bool ProjectStore::importExcel(const QString& filePath)
             q.addBindValue(fm.occurrence);
             q.addBindValue(fm.detection);
             q.addBindValue(ap);
-            if (!q.exec()) {
+            if (!q.exec() || !stampMilitaryRisk(q, causeId, fm.severity, fm.occurrence, fm.probLevel)) {
                 db.rollback();
-                fail(q.lastError().text());
+                if (m_error.isEmpty())
+                    fail(q.lastError().text());
                 return false;
             }
         }
@@ -751,7 +791,8 @@ bool ProjectStore::importExcel(const QString& filePath)
 
 bool ProjectStore::updateFailureMode(const QString& id, const QString& description,
     int severity, int occurrence, int detection, const QString& cause,
-    const QString& localEffect, const QString& higherEffect, const QString& finalEffect)
+    const QString& localEffect, const QString& higherEffect, const QString& finalEffect,
+    const QString& probLevel)
 {
     const int s = m_scale.clamp(severity);
     const int o = qBound(1, occurrence, 10);
@@ -769,9 +810,10 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
     q.addBindValue(d);
     q.addBindValue(ap);
     q.addBindValue(id);
-    if (!q.exec()) {
+    if (!q.exec() || !stampMilitaryRisk(q, id, s, o, probLevel)) {
         db.rollback();
-        fail(q.lastError().text());
+        if (m_error.isEmpty())
+            fail(q.lastError().text());
         return false;
     }
     q.prepare(QStringLiteral("SELECT id, owner, phaseNumber FROM fmea_failure_event WHERE id=?"));
@@ -806,16 +848,18 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
         q.addBindValue(d);
         q.addBindValue(ap);
         q.addBindValue(causeId);
-        if (!q.exec()) {
+        if (!q.exec() || !stampMilitaryRisk(q, causeId, s, o, probLevel)) {
             db.rollback();
-            fail(q.lastError().text());
+            if (m_error.isEmpty())
+                fail(q.lastError().text());
             return false;
         }
     } else {
         q.prepare(QStringLiteral(
             "INSERT INTO fmea_failure_event(id,description,owner,type,parentId,phaseNumber,severity,occurrence,detection,ap) "
             "VALUES(?,?,?,1,?,?,?,?,?,?)"));
-        q.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        const QString newCauseId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        q.addBindValue(newCauseId);
         q.addBindValue(cause.trimmed());
         q.addBindValue(owner);
         q.addBindValue(id);
@@ -824,9 +868,10 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
         q.addBindValue(o);
         q.addBindValue(d);
         q.addBindValue(ap);
-        if (!q.exec()) {
+        if (!q.exec() || !stampMilitaryRisk(q, newCauseId, s, o, probLevel)) {
             db.rollback();
-            fail(q.lastError().text());
+            if (m_error.isEmpty())
+                fail(q.lastError().text());
             return false;
         }
     }

@@ -77,22 +77,31 @@ int columnByHeader(QXlsx::Document& doc, int headerRow, int lastCol, const QStri
     return fallback;
 }
 
-Cols detectColumns(QXlsx::Document& doc, int headerRow, int lastCol)
+QStringList keysFor(const QVector<ExcelColumnRule>& rules, const QString& key, const QStringList& fallback)
+{
+    for (const ExcelColumnRule& rule : rules) {
+        if (rule.enabled && rule.key == key && !rule.header.trimmed().isEmpty())
+            return {rule.header.trimmed()};
+    }
+    return fallback;
+}
+
+Cols detectColumns(QXlsx::Document& doc, int headerRow, int lastCol, const QVector<ExcelColumnRule>& rules)
 {
     Cols cols;
-    cols.code = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("编码")}, cols.code);
-    cols.name = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("产品"), QStringLiteral("名称")}, cols.name);
-    cols.function = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("功能")}, cols.function);
-    cols.modeCode = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("模式编码"), QStringLiteral("故障模式编码")}, cols.modeCode);
-    cols.mode = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("故障模式")}, cols.mode);
-    cols.cause = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("故障原因"), QStringLiteral("原因")}, cols.cause);
-    cols.phase = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("任务阶段"), QStringLiteral("阶段")}, cols.phase);
-    cols.localEffect = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("局部")}, cols.localEffect);
-    cols.higherEffect = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("高一"), QStringLiteral("上一")}, cols.higherEffect);
-    cols.finalEffect = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("最终")}, cols.finalEffect);
-    cols.severity = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("严酷")}, cols.severity);
-    cols.occurrence = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("发生")}, cols.occurrence);
-    cols.detection = columnByHeader(doc, headerRow, lastCol, {QStringLiteral("探测度")}, 0);
+    cols.code = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("code"), {QStringLiteral("编码")}), cols.code);
+    cols.name = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("name"), {QStringLiteral("产品"), QStringLiteral("名称")}), cols.name);
+    cols.function = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("function"), {QStringLiteral("功能")}), cols.function);
+    cols.modeCode = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("modeCode"), {QStringLiteral("模式编码"), QStringLiteral("故障模式编码")}), cols.modeCode);
+    cols.mode = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("mode"), {QStringLiteral("故障模式")}), cols.mode);
+    cols.cause = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("cause"), {QStringLiteral("故障原因"), QStringLiteral("原因")}), cols.cause);
+    cols.phase = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("phase"), {QStringLiteral("任务阶段"), QStringLiteral("阶段")}), cols.phase);
+    cols.localEffect = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("local"), {QStringLiteral("局部")}), cols.localEffect);
+    cols.higherEffect = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("higher"), {QStringLiteral("高一"), QStringLiteral("上一")}), cols.higherEffect);
+    cols.finalEffect = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("final"), {QStringLiteral("最终")}), cols.finalEffect);
+    cols.severity = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("severity"), {QStringLiteral("严酷")}), cols.severity);
+    cols.occurrence = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("occurrence"), {QStringLiteral("发生")}), cols.occurrence);
+    cols.detection = columnByHeader(doc, headerRow, lastCol, keysFor(rules, QStringLiteral("detection"), {QStringLiteral("探测度")}), 0);
     if (cols.mode == cols.modeCode)
         cols.mode = cols.modeCode + 1;
     return cols;
@@ -140,7 +149,8 @@ QString newId()
 
 } // namespace
 
-ExcelFmeaBook readFmeaWorkbook(const QString& path, const FmeaSeverityScale& scale)
+ExcelFmeaBook readFmeaWorkbook(const QString& path, const FmeaSeverityScale& scale,
+    const QVector<ExcelColumnRule>& rules)
 {
     ExcelFmeaBook book;
     QXlsx::Document doc(path);
@@ -172,7 +182,7 @@ ExcelFmeaBook readFmeaWorkbook(const QString& path, const FmeaSeverityScale& sca
         lastRow = qBound(1, lastRow, 5000);
         lastCol = qBound(1, lastCol, 40);
         const int headerRow = findHeaderRow(doc, lastRow, lastCol);
-        const Cols cols = detectColumns(doc, headerRow, lastCol);
+        const Cols cols = detectColumns(doc, headerRow, lastCol, rules);
 
         QString sheetParent = rootId;
         if (sheetIndex > 0) {
@@ -246,7 +256,16 @@ ExcelFmeaBook readFmeaWorkbook(const QString& path, const FmeaSeverityScale& sca
                 fm.finalEffect = cellText(doc, row, cols.finalEffect);
                 fm.phaseNumber = phaseNumber;
                 fm.severity = parseScore(cellText(doc, row, cols.severity), scale, true);
-                fm.occurrence = parseScore(cellText(doc, row, cols.occurrence), scale, false);
+                const QString occurrenceText = cellText(doc, row, cols.occurrence).trimmed().toUpper();
+                if (scale.kind == FmeaSeverityScale::Kind::GjbZ1391
+                    && occurrenceText.size() == 1
+                    && occurrenceText.at(0) >= QChar(u'A') && occurrenceText.at(0) <= QChar(u'E')) {
+                    fm.probLevel = occurrenceText;
+                    static const int kBandOccurrence[] = {1, 3, 5, 7, 9};
+                    fm.occurrence = kBandOccurrence[occurrenceText.at(0).unicode() - QChar(u'A').unicode()];
+                } else {
+                    fm.occurrence = parseScore(occurrenceText, scale, false);
+                }
                 fm.detection = cols.detection > 0
                     ? parseScore(cellText(doc, row, cols.detection), scale, false)
                     : 10;

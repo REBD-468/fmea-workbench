@@ -44,6 +44,9 @@ add_executable(fmea-workbench WIN32
     src/app/ProjectStore.cpp
     src/app/ExcelFmeaImporter.cpp
     src/app/qxlsx_moc.cpp
+    src/app/FmeaIntegrityCheck.cpp
+    src/app/FailureEventLoader.cpp
+    src/app/TemplateRuleDialog.cpp
     third_party/QXlsx/header/xlsxdocument.h
     src/app/MainWindow.cpp
     ${QXLSX_SOURCES}

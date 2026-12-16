@@ -32,6 +32,13 @@ struct ExcelFailureMode {
     int severity = 1;
     int occurrence = 1;
     int detection = 10;
+    QString probLevel;
+};
+
+struct ExcelColumnRule {
+    QString key;
+    QString header;
+    bool enabled = true;
 };
 
 struct ExcelFmeaBook {
@@ -42,4 +49,5 @@ struct ExcelFmeaBook {
     QVector<ExcelFailureMode> modes;
 };
 
-ExcelFmeaBook readFmeaWorkbook(const QString& path, const FmeaSeverityScale& scale);
+ExcelFmeaBook readFmeaWorkbook(const QString& path, const FmeaSeverityScale& scale,
+    const QVector<ExcelColumnRule>& rules = {});

@@ -1,11 +1,15 @@
 #include "MainWindow.h"
 
 #include "CCGRepository.h"
+#include "FailureEventLoader.h"
+#include "FmeaIntegrityCheck.h"
 #include "FmeaMilitaryRisk.h"
 #include "NewProjectDialog.h"
+#include "TemplateRuleDialog.h"
 #include "QtSharedOrm/FmeaKpiSnapshotRepositoryOrm.h"
 #include "qcustomplot.h"
 
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDockWidget>
@@ -13,6 +17,7 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHash>
+#include <QSet>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
@@ -69,6 +74,8 @@ void MainWindow::buildUi()
     fmMenu->addAction(tr("编辑"), this, &MainWindow::onEditFailureMode);
     fmMenu->addAction(tr("删除"), this, &MainWindow::onDeleteFailureMode);
     fmMenu->addAction(tr("从 Excel 导入"), this, &MainWindow::onImportExcel);
+    fmMenu->addAction(tr("Excel 列规则"), this, &MainWindow::onEditTemplateRules);
+    fmMenu->addAction(tr("检查完整性"), this, &MainWindow::onCheckIntegrity);
     fmMenu->addAction(tr("记录 KPI 快照"), this, &MainWindow::onRecordKpi);
 
     auto* ccgMenu = menuBar()->addMenu(tr("共因失效"));
@@ -95,6 +102,26 @@ void MainWindow::buildUi()
     auto* ccgDock = new QDockWidget(tr("共因失效组"), this);
     ccgDock->setWidget(m_ccgTable);
     addDockWidget(Qt::RightDockWidgetArea, ccgDock);
+
+    m_integrity = new QTableWidget(0, 5);
+    m_integrity->setHorizontalHeaderLabels({tr("级别"), tr("阶段"), tr("组成"), tr("对象"), tr("问题")});
+    m_integrity->horizontalHeader()->setStretchLastSection(true);
+    m_integrity->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_integrity->setSelectionBehavior(QAbstractItemView::SelectRows);
+    connect(m_integrity, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+        if (!m_integrity->item(row, 0))
+            return;
+        const QString id = m_integrity->item(row, 0)->data(Qt::UserRole).toString();
+        for (int i = 0; i < m_modeCards->count(); ++i) {
+            if (m_modeCards->item(i)->data(Qt::UserRole).toString() == id) {
+                m_modeCards->setCurrentRow(i);
+                break;
+            }
+        }
+    });
+    m_integrityDock = new QDockWidget(tr("完整性检查"), this);
+    m_integrityDock->setWidget(m_integrity);
+    addDockWidget(Qt::BottomDockWidgetArea, m_integrityDock);
 
     const QString cardStyle = QStringLiteral(
         "QListWidget::item { border: 1px solid #d0d7de; border-radius: 8px; margin: 4px; padding: 8px; background: #ffffff; }"
@@ -399,6 +426,7 @@ void MainWindow::onCloseProject()
     m_causeCards->clear();
     m_effectCards->clear();
     m_ccgTable->setRowCount(0);
+    m_integrity->setRowCount(0);
     refreshKpi();
     setProjectActionsEnabled(false);
     setWindowTitle(tr("FMEA Workbench"));
@@ -553,6 +581,36 @@ void MainWindow::onImportPhases()
     refreshPhases();
 }
 
+namespace {
+
+int occurrenceForProb(const QString& level, int fallback)
+{
+    const QString text = level.trimmed().toUpper();
+    if (text.size() == 1 && text.at(0) >= QChar(u'A') && text.at(0) <= QChar(u'E')) {
+        static const int kBand[] = {1, 3, 5, 7, 9};
+        return kBand[text.at(0).unicode() - QChar(u'A').unicode()];
+    }
+    return fallback;
+}
+
+QComboBox* addMilitaryProb(QFormLayout* form, QSpinBox* occurrence, const QString& current, QWidget* parent)
+{
+    auto* prob = new QComboBox(parent);
+    for (char letter = 'A'; letter <= 'E'; ++letter)
+        prob->addItem(QString(QChar(QLatin1Char(letter))));
+    const QString saved = current.trimmed().toUpper();
+    const int index = prob->findText(saved.left(1));
+    prob->setCurrentIndex(index >= 0 ? index : 0);
+    occurrence->setValue(occurrenceForProb(prob->currentText(), occurrence->value()));
+    QObject::connect(prob, &QComboBox::currentTextChanged, occurrence, [occurrence](const QString& text) {
+        occurrence->setValue(occurrenceForProb(text, occurrence->value()));
+    });
+    form->addRow(QObject::tr("危险可能性"), prob);
+    return prob;
+}
+
+} // namespace
+
 void MainWindow::onAddFailureMode()
 {
     QString owner = selectedModuleUuid();
@@ -585,6 +643,9 @@ void MainWindow::onAddFailureMode()
     form->addRow(tr("严酷度 S"), s);
     form->addRow(tr("发生度 O"), o);
     form->addRow(tr("探测度 D"), d);
+    QComboBox* prob = nullptr;
+    if (m_store.scale().kind == FmeaSeverityScale::Kind::GjbZ1391)
+        prob = addMilitaryProb(form, o, QStringLiteral("A"), &dlg);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
@@ -593,8 +654,10 @@ void MainWindow::onAddFailureMode()
     lay->addWidget(buttons);
     if (dlg.exec() != QDialog::Accepted || desc->text().trimmed().isEmpty())
         return;
-    if (m_store.addFailureMode(owner, selectedPhaseNumber(), desc->text().trimmed(), s->value(), o->value(), d->value(),
-            cause->text().trimmed(), local->text().trimmed(), higher->text().trimmed(), finalEffect->text().trimmed()).isEmpty())
+    const QString level = prob ? prob->currentText() : QString();
+    const int occurrence = prob ? occurrenceForProb(level, o->value()) : o->value();
+    if (m_store.addFailureMode(owner, selectedPhaseNumber(), desc->text().trimmed(), s->value(), occurrence, d->value(),
+            cause->text().trimmed(), local->text().trimmed(), higher->text().trimmed(), finalEffect->text().trimmed(), level).isEmpty())
         QMessageBox::warning(this, tr("添加故障模式"), m_store.lastError());
     refreshFailureModes();
     refreshKpi();
@@ -642,6 +705,9 @@ void MainWindow::onEditFailureMode()
     form->addRow(tr("严酷度 S"), s);
     form->addRow(tr("发生度 O"), o);
     form->addRow(tr("探测度 D"), d);
+    QComboBox* prob = nullptr;
+    if (m_store.scale().kind == FmeaSeverityScale::Kind::GjbZ1391)
+        prob = addMilitaryProb(form, o, current.probLevel, &dlg);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
@@ -650,8 +716,10 @@ void MainWindow::onEditFailureMode()
     lay->addWidget(buttons);
     if (dlg.exec() != QDialog::Accepted || desc->text().trimmed().isEmpty())
         return;
-    if (!m_store.updateFailureMode(id, desc->text().trimmed(), s->value(), o->value(), d->value(),
-            cause->text().trimmed(), local->text().trimmed(), higher->text().trimmed(), finalEffect->text().trimmed())) {
+    const QString level = prob ? prob->currentText() : QString();
+    const int occurrence = prob ? occurrenceForProb(level, o->value()) : o->value();
+    if (!m_store.updateFailureMode(id, desc->text().trimmed(), s->value(), occurrence, d->value(),
+            cause->text().trimmed(), local->text().trimmed(), higher->text().trimmed(), finalEffect->text().trimmed(), level)) {
         QMessageBox::warning(this, tr("编辑故障模式"), m_store.lastError());
         return;
     }
@@ -673,6 +741,59 @@ void MainWindow::onDeleteFailureMode()
     m_store.deleteFailureMode(item->data(Qt::UserRole).toString());
     refreshFailureModes();
     refreshKpi();
+}
+
+void MainWindow::onEditTemplateRules()
+{
+    if (!m_store.isOpen())
+        return;
+    TemplateRuleDialog dlg(this);
+    dlg.exec();
+}
+
+void MainWindow::onCheckIntegrity()
+{
+    if (!m_store.isOpen())
+        return;
+    const FailureEventBundle bundle = loadProjectFailureEvents(m_store.uuid());
+    QSet<int> phaseNumbers;
+    QStringList phaseKeys;
+    QHash<int, QString> phaseNames;
+    for (const PhaseRow& phase : m_store.phases()) {
+        phaseNumbers.insert(phase.phase);
+        phaseKeys.append(phase.name);
+        phaseNames.insert(phase.phase, phase.name);
+    }
+    QHash<QString, QString> ownerNames;
+    for (const ModuleRow& module : m_store.modules())
+        ownerNames.insert(module.uuid, module.name);
+    QHash<QString, const FailureEvent*> byId;
+    for (const FailureEvent* event : bundle.all())
+        byId.insert(QString::fromStdString(event->id), event);
+
+    const bool military = m_store.scale().kind == FmeaSeverityScale::Kind::GjbZ1391;
+    const FmeaIntegrityResult result = evaluateFmeaIntegrity(
+        bundle.all(), !phaseNumbers.isEmpty(), phaseNumbers, phaseKeys, -1,
+        m_store.scale(), false, military);
+    m_integrity->setRowCount(result.items.size());
+    for (int i = 0; i < result.items.size(); ++i) {
+        const FmeaIntegrityItem& item = result.items.at(i);
+        const FailureEvent* event = byId.value(item.rootFmId.isEmpty() ? item.eventId : item.rootFmId);
+        auto* level = new QTableWidgetItem(item.level == FmeaIntegrityLevel::Error ? tr("错误") : tr("提示"));
+        level->setData(Qt::UserRole, item.rootFmId.isEmpty() ? item.eventId : item.rootFmId);
+        m_integrity->setItem(i, 0, level);
+        const int phaseNumber = event ? event->phaseNumber : item.phaseNumber;
+        m_integrity->setItem(i, 1, new QTableWidgetItem(phaseNames.value(phaseNumber)));
+        const QString owner = event ? QString::fromStdString(event->owner) : QString();
+        m_integrity->setItem(i, 2, new QTableWidgetItem(ownerNames.value(owner)));
+        m_integrity->setItem(i, 3, new QTableWidgetItem(item.subject));
+        m_integrity->setItem(i, 4, new QTableWidgetItem(item.message));
+    }
+    m_integrityDock->show();
+    m_integrityDock->raise();
+    statusBar()->showMessage(result.passed()
+        ? tr("完整性检查通过，%1 条提示").arg(result.warningCount)
+        : tr("完整性检查：%1 个错误，%2 条提示").arg(result.blockingErrorCount).arg(result.warningCount));
 }
 
 void MainWindow::onImportExcel()
