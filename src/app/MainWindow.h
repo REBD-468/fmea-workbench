@@ -83,6 +83,10 @@ private:
     QLineEdit* m_editLocal = nullptr;
     QLineEdit* m_editHigher = nullptr;
     QLineEdit* m_editFinal = nullptr;
+    QLineEdit* m_editDetectionMethod = nullptr;
+    QLineEdit* m_editDesign = nullptr;
+    QLineEdit* m_editCompensation = nullptr;
+    QLineEdit* m_editRemark = nullptr;
     QPlainTextEdit* m_editRationale = nullptr;
     QSpinBox* m_editS = nullptr;
     QSpinBox* m_editO = nullptr;

@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
+#include <QPair>
 #include <QSet>
 #include <QStringList>
 #include <QFile>
@@ -61,6 +62,7 @@ bool ProjectStore::create(const QString& path, const QString& name, bool militar
         close();
         return false;
     }
+    ensureAnalysisColumns();
     m_open = true;
     m_error.clear();
     return true;
@@ -90,6 +92,7 @@ bool ProjectStore::open(const QString& path)
     }
     m_path = path;
     m_open = true;
+    ensureAnalysisColumns();
     if (!loadScaleMemo())
         m_scale = FmeaSeverityScale::gjbZ1391();
     m_error.clear();
@@ -530,13 +533,17 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
     QVector<FailureModeRow> rows;
     if (!m_open)
         return rows;
+    ensureAnalysisColumns();
     QSqlQuery q(OrmManager::instance().database());
     q.prepare(QStringLiteral(
         "SELECT e.id,e.description,e.owner,e.phaseNumber,e.severity,e.occurrence,e.detection,e.ap,"
         "e.failureModeCode,"
         "(SELECT c.description FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),"
         "(SELECT c.id FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),"
-        "ef.localEffect,ef.cascadingEffect,ef.finalEffect,IFNULL(e.probLevel,''),IFNULL(ef.severityRationale,'') "
+        "ef.localEffect,ef.cascadingEffect,ef.finalEffect,IFNULL(e.probLevel,''),IFNULL(ef.severityRationale,''),"
+        "IFNULL(e.detectionMethod,''),IFNULL(e.designMeasure,''),"
+        "IFNULL((SELECT c.designMeasure FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),''),"
+        "IFNULL(e.compensation,''),IFNULL(e.remark,'') "
         "FROM fmea_failure_event e "
         "LEFT JOIN fmea_failure_effect ef ON ef.eventId=e.id "
         "WHERE (e.parentId IS NULL OR e.parentId='') "
@@ -563,9 +570,91 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
         row.finalEffect = q.value(13).toString();
         row.probLevel = q.value(14).toString();
         row.severityRationale = q.value(15).toString();
+        row.notes.detectionMethod = q.value(16).toString();
+        row.notes.designMeasure = q.value(17).toString();
+        if (row.notes.designMeasure.isEmpty())
+            row.notes.designMeasure = q.value(18).toString();
+        row.notes.compensation = q.value(19).toString();
+        row.notes.remark = q.value(20).toString();
         rows.push_back(row);
     }
     return rows;
+}
+
+void ProjectStore::ensureAnalysisColumns() const
+{
+    if (!OrmManager::instance().isOpen())
+        return;
+    QSqlQuery query(OrmManager::instance().database());
+    if (!query.exec(QStringLiteral("PRAGMA table_info(fmea_failure_event)")))
+        return;
+    QSet<QString> columns;
+    while (query.next())
+        columns.insert(query.value(1).toString());
+    const QStringList names = {
+        QStringLiteral("detectionMethod"), QStringLiteral("designMeasure"),
+        QStringLiteral("compensation"), QStringLiteral("remark")
+    };
+    for (const QString& name : names) {
+        if (!columns.contains(name))
+            query.exec(QStringLiteral("ALTER TABLE fmea_failure_event ADD COLUMN %1 TEXT").arg(name));
+    }
+}
+
+bool ProjectStore::writeAnalysisNotes(QSqlQuery& query, const QString& eventId, const QString& causeId,
+    const AnalysisNotes& notes, int detection)
+{
+    query.prepare(QStringLiteral(
+        "UPDATE fmea_failure_event SET detectionMethod=?, designMeasure=?, compensation=?, remark=? WHERE id=?"));
+    query.addBindValue(notes.detectionMethod.trimmed());
+    query.addBindValue(notes.designMeasure.trimmed());
+    query.addBindValue(notes.compensation.trimmed());
+    query.addBindValue(notes.remark.trimmed());
+    query.addBindValue(eventId);
+    if (!query.exec()) {
+        fail(query.lastError().text());
+        return false;
+    }
+    if (!causeId.isEmpty()) {
+        query.prepare(QStringLiteral("UPDATE fmea_failure_event SET designMeasure=? WHERE id=?"));
+        query.addBindValue(notes.designMeasure.trimmed());
+        query.addBindValue(causeId);
+        if (!query.exec()) {
+            fail(query.lastError().text());
+            return false;
+        }
+    }
+    const QStringList owners = causeId.isEmpty() ? QStringList{eventId} : QStringList{eventId, causeId};
+    for (const QString& owner : owners) {
+        query.prepare(QStringLiteral("DELETE FROM fmea_control WHERE eventId=? AND type IN (0,1)"));
+        query.addBindValue(owner);
+        if (!query.exec()) {
+            fail(query.lastError().text());
+            return false;
+        }
+    }
+    const QString host = causeId.isEmpty() ? eventId : causeId;
+    const QList<QPair<int, QString>> controls = {
+        {0, notes.designMeasure.trimmed()},
+        {1, notes.detectionMethod.trimmed()},
+        {1, notes.compensation.trimmed()}
+    };
+    for (const auto& control : controls) {
+        if (control.second.isEmpty())
+            continue;
+        query.prepare(QStringLiteral(
+            "INSERT INTO fmea_control(id,eventId,description,type,detection) VALUES(?,?,?,?,?)"));
+        query.addBindValue(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        query.addBindValue(host);
+        query.addBindValue(control.second);
+        query.addBindValue(control.first);
+        query.addBindValue(detection);
+        if (!query.exec()) {
+            fail(query.lastError().text());
+            return false;
+        }
+    }
+    return true;
 }
 
 bool ProjectStore::stampMilitaryRisk(QSqlQuery& query, const QString& id, int severity, int occurrence,
@@ -593,8 +682,9 @@ bool ProjectStore::stampMilitaryRisk(QSqlQuery& query, const QString& id, int se
 QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, const QString& description,
     int severity, int occurrence, int detection, const QString& cause, const QString& localEffect,
     const QString& higherEffect, const QString& finalEffect, const QString& probLevel,
-    const QString& severityRationale)
+    const QString& severityRationale, const AnalysisNotes& notes)
 {
+    ensureAnalysisColumns();
     const int s = m_scale.clamp(severity);
     const int o = qBound(1, occurrence, 10);
     const int d = qBound(1, detection, 10);
@@ -621,11 +711,13 @@ QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, cons
             fail(q.lastError().text());
         return {};
     }
+    QString savedCauseId;
     if (!cause.trimmed().isEmpty()) {
         q.prepare(QStringLiteral(
             "INSERT INTO fmea_failure_event(id,description,owner,type,parentId,phaseNumber,severity,occurrence,detection,ap) "
             "VALUES(?,?,?,1,?,?,?,?,?,?)"));
         const QString causeId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        savedCauseId = causeId;
         q.addBindValue(causeId);
         q.addBindValue(cause.trimmed());
         q.addBindValue(owner);
@@ -661,6 +753,10 @@ QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, cons
             fail(q.lastError().text());
             return {};
         }
+    }
+    if (!writeAnalysisNotes(q, id, savedCauseId, notes, d)) {
+        db.rollback();
+        return {};
     }
     if (!db.commit()) {
         fail(db.lastError().text());
@@ -880,6 +976,7 @@ bool ProjectStore::importSnapshotDirectory(const QString& directory)
         fail(QStringLiteral("组成树快照没有节点"));
         return false;
     }
+    ensureAnalysisColumns();
 
     QSqlDatabase db = OrmManager::instance().database();
     if (!db.transaction())
@@ -1049,6 +1146,15 @@ bool ProjectStore::importSnapshotDirectory(const QString& directory)
                 db.rollback();
                 return false;
             }
+            AnalysisNotes notes;
+            notes.detectionMethod = attributes.value(QStringLiteral("detection_method")).toString();
+            notes.designMeasure = attributes.value(QStringLiteral("design_measure")).toString();
+            notes.compensation = attributes.value(QStringLiteral("compensation")).toString();
+            notes.remark = attributes.value(QStringLiteral("remark")).toString();
+            if (!writeAnalysisNotes(q, id, QString(), notes, detection)) {
+                db.rollback();
+                return false;
+            }
             const QJsonArray effects = event.value(QStringLiteral("effects")).toArray();
             if (!effects.isEmpty()) {
                 const QJsonObject effect = effects.first().toObject();
@@ -1099,8 +1205,9 @@ bool ProjectStore::importSnapshotDirectory(const QString& directory)
 bool ProjectStore::updateFailureMode(const QString& id, const QString& description,
     int severity, int occurrence, int detection, const QString& cause,
     const QString& localEffect,     const QString& higherEffect, const QString& finalEffect,
-    const QString& probLevel, const QString& severityRationale)
+    const QString& probLevel, const QString& severityRationale, const AnalysisNotes& notes)
 {
+    ensureAnalysisColumns();
     const int s = m_scale.clamp(severity);
     const int o = qBound(1, occurrence, 10);
     const int d = qBound(1, detection, 10);
@@ -1146,6 +1253,7 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
                 fail(q.lastError().text());
                 return false;
             }
+            causeId.clear();
         }
     } else if (!causeId.isEmpty()) {
         q.prepare(QStringLiteral("UPDATE fmea_failure_event SET description=?, severity=?, occurrence=?, detection=?, ap=? WHERE id=?"));
@@ -1181,6 +1289,7 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
                 fail(q.lastError().text());
             return false;
         }
+        causeId = newCauseId;
     }
     q.prepare(QStringLiteral("SELECT id FROM fmea_failure_effect WHERE eventId=? LIMIT 1"));
     q.addBindValue(id);
@@ -1236,6 +1345,10 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
             fail(q.lastError().text());
             return false;
         }
+    }
+    if (!writeAnalysisNotes(q, id, causeId, notes, d)) {
+        db.rollback();
+        return false;
     }
     if (!db.commit()) {
         fail(db.lastError().text());

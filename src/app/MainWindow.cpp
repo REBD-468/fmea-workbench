@@ -195,6 +195,10 @@ void MainWindow::buildUi()
     m_editLocal = new QLineEdit;
     m_editHigher = new QLineEdit;
     m_editFinal = new QLineEdit;
+    m_editDetectionMethod = new QLineEdit;
+    m_editDesign = new QLineEdit;
+    m_editCompensation = new QLineEdit;
+    m_editRemark = new QLineEdit;
     m_editRationale = new QPlainTextEdit;
     m_editRationale->setPlaceholderText(tr("高严酷度建议填写"));
     m_editRationale->setFixedHeight(72);
@@ -214,6 +218,10 @@ void MainWindow::buildUi()
     editorForm->addRow(tr("局部影响"), m_editLocal);
     editorForm->addRow(tr("高一层次影响"), m_editHigher);
     editorForm->addRow(tr("最终影响"), m_editFinal);
+    editorForm->addRow(tr("故障检测方法"), m_editDetectionMethod);
+    editorForm->addRow(tr("设计改进措施"), m_editDesign);
+    editorForm->addRow(tr("使用补偿措施"), m_editCompensation);
+    editorForm->addRow(tr("备注"), m_editRemark);
     editorForm->addRow(tr("严酷度依据"), m_editRationale);
     editorForm->addRow(tr("严酷度 S"), m_editS);
     editorForm->addRow(tr("发生度 O"), m_editO);
@@ -440,6 +448,10 @@ void MainWindow::refreshFailureModes()
         item->setData(Qt::UserRole + 2, row.localEffect);
         item->setData(Qt::UserRole + 3, row.higherEffect);
         item->setData(Qt::UserRole + 4, row.finalEffect);
+        item->setData(Qt::UserRole + 5, row.notes.detectionMethod);
+        item->setData(Qt::UserRole + 6, row.notes.designMeasure);
+        item->setData(Qt::UserRole + 7, row.notes.compensation);
+        item->setData(Qt::UserRole + 8, row.notes.remark);
         m_modeCards->addItem(item);
     }
     if (m_modeCards->count() > 0)
@@ -458,6 +470,12 @@ void MainWindow::showModeCard(int row)
     const QString cause = item->data(Qt::UserRole + 1).toString();
     if (!cause.isEmpty())
         m_causeCards->addItem(cause);
+    const QString detectionMethod = item->data(Qt::UserRole + 5).toString();
+    const QString design = item->data(Qt::UserRole + 6).toString();
+    if (!detectionMethod.isEmpty())
+        m_causeCards->addItem(tr("检测方法：%1").arg(detectionMethod));
+    if (!design.isEmpty())
+        m_causeCards->addItem(tr("设计改进：%1").arg(design));
     const QString local = item->data(Qt::UserRole + 2).toString();
     const QString higher = item->data(Qt::UserRole + 3).toString();
     const QString finalEffect = item->data(Qt::UserRole + 4).toString();
@@ -467,6 +485,12 @@ void MainWindow::showModeCard(int row)
         m_effectCards->addItem(tr("高一层次：%1").arg(higher));
     if (!finalEffect.isEmpty())
         m_effectCards->addItem(tr("最终：%1").arg(finalEffect));
+    const QString compensation = item->data(Qt::UserRole + 7).toString();
+    const QString remark = item->data(Qt::UserRole + 8).toString();
+    if (!compensation.isEmpty())
+        m_effectCards->addItem(tr("使用补偿：%1").arg(compensation));
+    if (!remark.isEmpty())
+        m_effectCards->addItem(tr("备注：%1").arg(remark));
     fillEditor(row);
 }
 
@@ -827,6 +851,10 @@ void MainWindow::fillEditor(int row)
         m_editLocal->clear();
         m_editHigher->clear();
         m_editFinal->clear();
+        m_editDetectionMethod->clear();
+        m_editDesign->clear();
+        m_editCompensation->clear();
+        m_editRemark->clear();
         m_editRationale->clear();
         m_fillingEditor = false;
         return;
@@ -845,6 +873,10 @@ void MainWindow::fillEditor(int row)
     m_editLocal->setText(current.localEffect);
     m_editHigher->setText(current.higherEffect);
     m_editFinal->setText(current.finalEffect);
+    m_editDetectionMethod->setText(current.notes.detectionMethod);
+    m_editDesign->setText(current.notes.designMeasure);
+    m_editCompensation->setText(current.notes.compensation);
+    m_editRemark->setText(current.notes.remark);
     m_editRationale->setPlainText(current.severityRationale);
     m_editS->setValue(m_store.scale().clamp(current.severity));
     m_editO->setValue(qBound(1, current.occurrence, 10));
@@ -875,9 +907,14 @@ void MainWindow::onSaveEditor()
     const QString level = military ? m_editProb->currentText() : QString();
     const int occurrence = military ? occurrenceForProb(level, m_editO->value()) : m_editO->value();
     const QString id = m_editorId;
+    AnalysisNotes notes;
+    notes.detectionMethod = m_editDetectionMethod->text();
+    notes.designMeasure = m_editDesign->text();
+    notes.compensation = m_editCompensation->text();
+    notes.remark = m_editRemark->text();
     if (!m_store.updateFailureMode(id, m_editDesc->text().trimmed(), m_editS->value(), occurrence, m_editD->value(),
             m_editCause->text().trimmed(), m_editLocal->text().trimmed(), m_editHigher->text().trimmed(),
-            m_editFinal->text().trimmed(), level, m_editRationale->toPlainText().trimmed())) {
+            m_editFinal->text().trimmed(), level, m_editRationale->toPlainText().trimmed(), notes)) {
         QMessageBox::warning(this, tr("卡片编辑"), m_store.lastError());
         return;
     }

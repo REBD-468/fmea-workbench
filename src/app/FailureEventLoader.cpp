@@ -111,5 +111,26 @@ FailureEventBundle loadProjectFailureEvents(const QString& projectUuid)
             FailureEffectAttributeKeys::kEffectProvenanceUser;
         event->addEffect(effect);
     }
+
+    q.prepare(QStringLiteral(
+        "SELECT c.id, c.eventId, IFNULL(c.description,''), IFNULL(c.type,0), IFNULL(c.detection,10) "
+        "FROM fmea_control c "
+        "JOIN fmea_failure_event ev ON ev.id = c.eventId "
+        "WHERE ev.owner IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?)"));
+    q.addBindValue(projectUuid);
+    if (!q.exec())
+        return bundle;
+    while (q.next()) {
+        FailureEvent* event = byId.value(q.value(1).toString());
+        if (!event)
+            continue;
+        auto control = std::make_unique<Control>();
+        control->id = q.value(0).toString().toStdString();
+        control->description = q.value(2).toString().toStdString();
+        control->type = static_cast<ControlType>(q.value(3).toInt());
+        control->detection = q.value(4).toInt();
+        event->controls.push_back(control.get());
+        bundle.controls.push_back(std::move(control));
+    }
     return bundle;
 }

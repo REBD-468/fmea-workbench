@@ -23,6 +23,13 @@ struct PhaseRow {
     double hours = 0;
 };
 
+struct AnalysisNotes {
+    QString detectionMethod;
+    QString designMeasure;
+    QString compensation;
+    QString remark;
+};
+
 struct FailureModeRow {
     QString id;
     QString description;
@@ -40,6 +47,7 @@ struct FailureModeRow {
     QString ap;
     QString probLevel;
     QString severityRationale;
+    AnalysisNotes notes;
 };
 
 class ProjectStore
@@ -74,12 +82,14 @@ public:
     QString addFailureMode(const QString& owner, int phaseNumber, const QString& description,
         int severity, int occurrence, int detection, const QString& cause = QString(),
         const QString& localEffect = QString(), const QString& higherEffect = QString(),
-        const QString& finalEffect = QString(), const QString& probLevel = QString(),
-        const QString& severityRationale = QString());
+        const QString& finalEffect = QString(),         const QString& probLevel = QString(),
+        const QString& severityRationale = QString(),
+        const AnalysisNotes& notes = {});
     bool updateFailureMode(const QString& id, const QString& description,
         int severity, int occurrence, int detection, const QString& cause,
         const QString& localEffect, const QString& higherEffect, const QString& finalEffect,
-        const QString& probLevel = QString(), const QString& severityRationale = QString());
+        const QString& probLevel = QString(), const QString& severityRationale = QString(),
+        const AnalysisNotes& notes = {});
     bool deleteFailureMode(const QString& id);
     bool importExcel(const QString& filePath);
     bool importSnapshotDirectory(const QString& directory);
@@ -96,6 +106,9 @@ private:
     QString apFor(int severity, int occurrence, int detection) const;
     bool stampMilitaryRisk(QSqlQuery& query, const QString& id, int severity, int occurrence,
         const QString& explicitLevel);
+    void ensureAnalysisColumns() const;
+    bool writeAnalysisNotes(QSqlQuery& query, const QString& eventId, const QString& causeId,
+        const AnalysisNotes& notes, int detection);
     void fail(const QString& text);
 
     bool m_open = false;
