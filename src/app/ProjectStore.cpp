@@ -1,0 +1,609 @@
+#include "ProjectStore.h"
+
+#include "QtSharedOrm/BaseDbContext.h"
+#include "QtSharedOrm/FmeaKpiSnapshotRepositoryOrm.h"
+#include "QtSharedOrm/OrmManager.h"
+#include "QtSharedOrm/ProjectMetaRepository.h"
+
+#include <QDateTime>
+#include <QStringList>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QUuid>
+
+void ProjectStore::fail(const QString& text)
+{
+    m_error = text;
+}
+
+bool ProjectStore::create(const QString& path, const QString& name, bool military)
+{
+    close();
+    m_scale = military ? FmeaSeverityScale::gjbZ1391() : FmeaSeverityScale::aiagVda();
+    if (!OrmManager::instance().openSQLite(path)) {
+        fail(OrmManager::instance().lastErrorText());
+        return false;
+    }
+
+    m_uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_name = name;
+    m_path = path;
+
+    BaseDbContext ctx;
+    if (!ctx.openSQLite(path, QStringLiteral("rel_db"))) {
+        fail(QStringLiteral("无法打开项目库"));
+        close();
+        return false;
+    }
+    ProjectMetaRepository repo(&ctx);
+    if (!repo.insertProjectInfo(name, m_uuid, path, 0, 0, false)) {
+        fail(QStringLiteral("写入项目信息失败"));
+        close();
+        return false;
+    }
+    if (!writeScaleMemo()) {
+        close();
+        return false;
+    }
+    const QString root = insertModule(QString(), name, QStringLiteral("1"), QUuid::createUuid().toString(QUuid::WithoutBraces));
+    if (root.isEmpty()) {
+        close();
+        return false;
+    }
+    m_open = true;
+    m_error.clear();
+    return true;
+}
+
+bool ProjectStore::open(const QString& path)
+{
+    close();
+    if (!OrmManager::instance().openSQLite(path)) {
+        fail(OrmManager::instance().lastErrorText());
+        return false;
+    }
+    BaseDbContext ctx;
+    if (!ctx.openSQLite(path, QStringLiteral("rel_db"))) {
+        fail(QStringLiteral("无法打开项目库"));
+        OrmManager::instance().close();
+        return false;
+    }
+    ProjectMetaRepository repo(&ctx);
+    int hierarchy = 0;
+    int fmeca = 0;
+    bool multi = false;
+    if (!repo.loadSingleProjectInfo(m_name, m_uuid, hierarchy, fmeca, multi)) {
+        fail(QStringLiteral("项目库中没有 project_info"));
+        OrmManager::instance().close();
+        return false;
+    }
+    m_path = path;
+    m_open = true;
+    if (!loadScaleMemo())
+        m_scale = FmeaSeverityScale::gjbZ1391();
+    m_error.clear();
+    return true;
+}
+
+void ProjectStore::close()
+{
+    if (OrmManager::instance().isOpen())
+        OrmManager::instance().close();
+    m_open = false;
+    m_path.clear();
+    m_uuid.clear();
+    m_name.clear();
+    m_scale = FmeaSeverityScale::gjbZ1391();
+}
+
+bool ProjectStore::writeScaleMemo()
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("schema"), 1);
+    o.insert(QStringLiteral("kind"), QString::fromStdString(m_scale.kindToken()));
+    o.insert(QStringLiteral("min"), m_scale.minValue);
+    o.insert(QStringLiteral("max"), m_scale.maxValue);
+    o.insert(QStringLiteral("higherIsMoreSevere"), m_scale.higherIsMoreSevere);
+    o.insert(QStringLiteral("highSeverityBound"), m_scale.highSeverityBound);
+    o.insert(QStringLiteral("defaultCriticalThreshold"), m_scale.defaultCriticalThreshold);
+    const QByteArray json = QJsonDocument(o).toJson(QJsonDocument::Compact);
+
+    BaseDbContext ctx;
+    if (!ctx.openSQLite(m_path, QStringLiteral("rel_db"))) {
+        fail(QStringLiteral("无法写入评分体系"));
+        return false;
+    }
+    ProjectMetaRepository repo(&ctx);
+    const QString now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    if (!repo.upsertMemo(m_uuid, QStringLiteral("fmea_severity_scale"), QString::fromUtf8(json), now)) {
+        fail(QStringLiteral("写入评分体系失败"));
+        return false;
+    }
+    const QString track = m_scale.kind == FmeaSeverityScale::Kind::AiagVda
+        ? QStringLiteral("sod")
+        : QStringLiteral("military");
+    repo.upsertMemo(m_uuid, QStringLiteral("fmea_analysis_track"), track, now);
+    return true;
+}
+
+bool ProjectStore::loadScaleMemo()
+{
+    BaseDbContext ctx;
+    if (!ctx.openSQLite(m_path, QStringLiteral("rel_db")))
+        return false;
+    ProjectMetaRepository repo(&ctx);
+    const QString raw = repo.loadMemoMap(m_uuid).value(QStringLiteral("fmea_severity_scale"));
+    if (raw.trimmed().isEmpty())
+        return false;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
+    if (!doc.isObject())
+        return false;
+    const QString kind = doc.object().value(QStringLiteral("kind")).toString();
+    const auto k = FmeaSeverityScale::kindFromToken(kind.toStdString());
+    if (k == FmeaSeverityScale::Kind::AiagVda)
+        m_scale = FmeaSeverityScale::aiagVda();
+    else
+        m_scale = FmeaSeverityScale::gjbZ1391();
+    return true;
+}
+
+QString ProjectStore::insertModule(const QString& parentUuid, const QString& name, const QString& showId, const QString& uuid)
+{
+    QSqlQuery q(OrmManager::instance().database());
+    q.prepare(QStringLiteral(
+        "INSERT INTO ReliabilityModule(uuid,name,showId,description,moduleType,parentUuid,childrenUuids,project_uuid) "
+        "VALUES(?,?,?,?,?,?,?,?)"));
+    q.addBindValue(uuid);
+    q.addBindValue(name);
+    q.addBindValue(showId);
+    q.addBindValue(QString());
+    q.addBindValue(parentUuid.isEmpty() ? QStringLiteral("system") : QStringLiteral("subsystem"));
+    q.addBindValue(parentUuid);
+    q.addBindValue(QString());
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        fail(q.lastError().text());
+        return {};
+    }
+    return uuid;
+}
+
+QString ProjectStore::nextShowId(const QString& parentUuid) const
+{
+    const auto rows = modules();
+    QString parentShow;
+    int siblings = 0;
+    for (const ModuleRow& row : rows) {
+        if (row.uuid == parentUuid)
+            parentShow = row.showId;
+        if (row.parentUuid == parentUuid)
+            ++siblings;
+    }
+    if (parentUuid.isEmpty())
+        return QString::number(siblings + 1);
+    return parentShow + QLatin1Char('.') + QString::number(siblings + 1);
+}
+
+QVector<ModuleRow> ProjectStore::modules() const
+{
+    QVector<ModuleRow> rows;
+    if (!m_open)
+        return rows;
+    QSqlQuery q(OrmManager::instance().database());
+    q.prepare(QStringLiteral(
+        "SELECT uuid,name,showId,parentUuid FROM ReliabilityModule WHERE project_uuid=? ORDER BY showId"));
+    q.addBindValue(m_uuid);
+    if (!q.exec())
+        return rows;
+    while (q.next()) {
+        ModuleRow row;
+        row.uuid = q.value(0).toString();
+        row.name = q.value(1).toString();
+        row.showId = q.value(2).toString();
+        row.parentUuid = q.value(3).toString();
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+QString ProjectStore::addModule(const QString& parentUuid, const QString& name)
+{
+    if (!m_open)
+        return {};
+    return insertModule(parentUuid, name, nextShowId(parentUuid),
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+}
+
+bool ProjectStore::renameModule(const QString& uuid, const QString& name)
+{
+    QSqlQuery q(OrmManager::instance().database());
+    q.prepare(QStringLiteral("UPDATE ReliabilityModule SET name=? WHERE uuid=? AND project_uuid=?"));
+    q.addBindValue(name);
+    q.addBindValue(uuid);
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        fail(q.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+QStringList ProjectStore::subtree(const QString& uuid) const
+{
+    QStringList ids;
+    ids << uuid;
+    const auto rows = modules();
+    bool grew = true;
+    while (grew) {
+        grew = false;
+        for (const ModuleRow& row : rows) {
+            if (ids.contains(row.uuid))
+                continue;
+            if (ids.contains(row.parentUuid)) {
+                ids << row.uuid;
+                grew = true;
+            }
+        }
+    }
+    return ids;
+}
+
+bool ProjectStore::deleteModule(const QString& uuid)
+{
+    const QStringList ids = subtree(uuid);
+    QSqlDatabase db = OrmManager::instance().database();
+    if (!db.transaction())
+        return false;
+    QSqlQuery q(db);
+    for (const QString& id : ids) {
+        q.prepare(QStringLiteral("DELETE FROM fmea_failure_event WHERE owner=?"));
+        q.addBindValue(id);
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return false;
+        }
+        q.prepare(QStringLiteral("DELETE FROM RBDPhaseTask WHERE module_uuid=?"));
+        q.addBindValue(id);
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return false;
+        }
+    }
+    for (int i = ids.size() - 1; i >= 0; --i) {
+        q.prepare(QStringLiteral("DELETE FROM ReliabilityModule WHERE uuid=? AND project_uuid=?"));
+        q.addBindValue(ids.at(i));
+        q.addBindValue(m_uuid);
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return false;
+        }
+    }
+    if (!db.commit()) {
+        fail(db.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool ProjectStore::exportModules(const QString& filePath) const
+{
+    QJsonArray arr;
+    for (const ModuleRow& row : modules()) {
+        QJsonObject o;
+        o.insert(QStringLiteral("uuid"), row.uuid);
+        o.insert(QStringLiteral("name"), row.name);
+        o.insert(QStringLiteral("showId"), row.showId);
+        o.insert(QStringLiteral("parentUuid"), row.parentUuid);
+        arr.append(o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("modules"), arr);
+    QFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return true;
+}
+
+bool ProjectStore::importModules(const QString& filePath)
+{
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        fail(QStringLiteral("无法读取结构快照"));
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject() || !doc.object().value(QStringLiteral("modules")).isArray()) {
+        fail(QStringLiteral("结构快照不是 {modules:[...]} "));
+        return false;
+    }
+    QSqlDatabase db = OrmManager::instance().database();
+    if (!db.transaction())
+        return false;
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral(
+        "DELETE FROM RBDPhaseTask WHERE module_uuid IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?)"));
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        db.rollback();
+        fail(q.lastError().text());
+        return false;
+    }
+    q.prepare(QStringLiteral("DELETE FROM ReliabilityModule WHERE project_uuid=?"));
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        db.rollback();
+        fail(q.lastError().text());
+        return false;
+    }
+    const QJsonArray arr = doc.object().value(QStringLiteral("modules")).toArray();
+    for (const QJsonValue& v : arr) {
+        const QJsonObject o = v.toObject();
+        if (insertModule(o.value(QStringLiteral("parentUuid")).toString(),
+                o.value(QStringLiteral("name")).toString(),
+                o.value(QStringLiteral("showId")).toString(QStringLiteral("1")),
+                o.value(QStringLiteral("uuid")).toString(QUuid::createUuid().toString(QUuid::WithoutBraces))).isEmpty()) {
+            db.rollback();
+            return false;
+        }
+    }
+    return db.commit();
+}
+
+QVector<PhaseRow> ProjectStore::phases() const
+{
+    QVector<PhaseRow> rows;
+    if (!m_open)
+        return rows;
+    QSqlQuery q(OrmManager::instance().database());
+    q.prepare(QStringLiteral(
+        "SELECT task_id,module_uuid,task_phase,task_name,task_describe,task_time "
+        "FROM RBDPhaseTask WHERE module_uuid IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?) "
+        "ORDER BY task_phase"));
+    q.addBindValue(m_uuid);
+    if (!q.exec())
+        return rows;
+    while (q.next()) {
+        PhaseRow row;
+        row.taskId = q.value(0).toString();
+        row.moduleUuid = q.value(1).toString();
+        row.phase = q.value(2).toInt();
+        row.name = q.value(3).toString();
+        row.describe = q.value(4).toString();
+        row.hours = q.value(5).toDouble();
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+QString ProjectStore::addPhase(const QString& moduleUuid, const QString& name, double hours, const QString& describe)
+{
+    int next = 1;
+    for (const PhaseRow& row : phases())
+        next = qMax(next, row.phase + 1);
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QSqlQuery q(OrmManager::instance().database());
+    q.prepare(QStringLiteral(
+        "INSERT INTO RBDPhaseTask(task_id,module_uuid,enable,task_phase,task_name,task_describe,task_time) "
+        "VALUES(?,?,1,?,?,?,?)"));
+    q.addBindValue(id);
+    q.addBindValue(moduleUuid);
+    q.addBindValue(next);
+    q.addBindValue(name);
+    q.addBindValue(describe);
+    q.addBindValue(hours);
+    if (!q.exec()) {
+        fail(q.lastError().text());
+        return {};
+    }
+    return id;
+}
+
+bool ProjectStore::updatePhase(const QString& taskId, const QString& name, double hours, const QString& describe)
+{
+    QSqlQuery q(OrmManager::instance().database());
+    q.prepare(QStringLiteral(
+        "UPDATE RBDPhaseTask SET task_name=?, task_describe=?, task_time=? WHERE task_id=?"));
+    q.addBindValue(name);
+    q.addBindValue(describe);
+    q.addBindValue(hours);
+    q.addBindValue(taskId);
+    if (!q.exec()) {
+        fail(q.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool ProjectStore::deletePhase(const QString& taskId)
+{
+    QSqlQuery q(OrmManager::instance().database());
+    q.prepare(QStringLiteral("DELETE FROM RBDPhaseTask WHERE task_id=?"));
+    q.addBindValue(taskId);
+    if (!q.exec()) {
+        fail(q.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool ProjectStore::exportPhases(const QString& filePath) const
+{
+    QJsonArray arr;
+    for (const PhaseRow& row : phases()) {
+        QJsonObject o;
+        o.insert(QStringLiteral("taskId"), row.taskId);
+        o.insert(QStringLiteral("moduleUuid"), row.moduleUuid);
+        o.insert(QStringLiteral("phase"), row.phase);
+        o.insert(QStringLiteral("name"), row.name);
+        o.insert(QStringLiteral("describe"), row.describe);
+        o.insert(QStringLiteral("hours"), row.hours);
+        arr.append(o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("phases"), arr);
+    QFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return true;
+}
+
+bool ProjectStore::importPhases(const QString& filePath)
+{
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        fail(QStringLiteral("无法读取任务快照"));
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject() || !doc.object().value(QStringLiteral("phases")).isArray()) {
+        fail(QStringLiteral("任务快照不是 {phases:[...]} "));
+        return false;
+    }
+    QSqlDatabase db = OrmManager::instance().database();
+    if (!db.transaction())
+        return false;
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral(
+        "DELETE FROM RBDPhaseTask WHERE module_uuid IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?)"));
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        db.rollback();
+        fail(q.lastError().text());
+        return false;
+    }
+    const QJsonArray arr = doc.object().value(QStringLiteral("phases")).toArray();
+    for (const QJsonValue& v : arr) {
+        const QJsonObject o = v.toObject();
+        q.prepare(QStringLiteral(
+            "INSERT INTO RBDPhaseTask(task_id,module_uuid,enable,task_phase,task_name,task_describe,task_time) "
+            "VALUES(?,?,1,?,?,?,?)"));
+        q.addBindValue(o.value(QStringLiteral("taskId")).toString(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+        q.addBindValue(o.value(QStringLiteral("moduleUuid")).toString());
+        q.addBindValue(o.value(QStringLiteral("phase")).toInt());
+        q.addBindValue(o.value(QStringLiteral("name")).toString());
+        q.addBindValue(o.value(QStringLiteral("describe")).toString());
+        q.addBindValue(o.value(QStringLiteral("hours")).toDouble());
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return false;
+        }
+    }
+    return db.commit();
+}
+
+QString ProjectStore::apFor(int severity, int occurrence, int detection) const
+{
+    if (m_scale.kind == FmeaSeverityScale::Kind::GjbZ1391) {
+        if (m_scale.isHighSeverity(severity))
+            return QStringLiteral("H");
+        if (severity >= m_scale.maxValue)
+            return QStringLiteral("L");
+        return QStringLiteral("M");
+    }
+    const int rpn = severity * occurrence * detection;
+    if (m_scale.isHighSeverity(severity) || rpn >= 200)
+        return QStringLiteral("H");
+    if (rpn >= 80)
+        return QStringLiteral("M");
+    return QStringLiteral("L");
+}
+
+QVector<FailureModeRow> ProjectStore::failureModes() const
+{
+    QVector<FailureModeRow> rows;
+    if (!m_open)
+        return rows;
+    QSqlQuery q(OrmManager::instance().database());
+    q.prepare(QStringLiteral(
+        "SELECT id,description,owner,phaseNumber,severity,occurrence,detection,ap "
+        "FROM fmea_failure_event WHERE owner IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?) "
+        "ORDER BY description"));
+    q.addBindValue(m_uuid);
+    if (!q.exec())
+        return rows;
+    while (q.next()) {
+        FailureModeRow row;
+        row.id = q.value(0).toString();
+        row.description = q.value(1).toString();
+        row.owner = q.value(2).toString();
+        row.phaseNumber = q.value(3).toInt();
+        row.severity = q.value(4).toInt();
+        row.occurrence = q.value(5).toInt();
+        row.detection = q.value(6).toInt();
+        row.ap = q.value(7).toString();
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+QString ProjectStore::addFailureMode(const QString& owner, int phaseNumber, const QString& description,
+    int severity, int occurrence, int detection)
+{
+    const int s = m_scale.clamp(severity);
+    const int o = qBound(1, occurrence, 10);
+    const int d = qBound(1, detection, 10);
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QSqlQuery q(OrmManager::instance().database());
+    q.prepare(QStringLiteral(
+        "INSERT INTO fmea_failure_event(id,description,owner,type,phaseNumber,severity,occurrence,detection,ap) "
+        "VALUES(?,?,?,0,?,?,?,?,?)"));
+    q.addBindValue(id);
+    q.addBindValue(description);
+    q.addBindValue(owner);
+    q.addBindValue(phaseNumber);
+    q.addBindValue(s);
+    q.addBindValue(o);
+    q.addBindValue(d);
+    q.addBindValue(apFor(s, o, d));
+    if (!q.exec()) {
+        fail(q.lastError().text());
+        return {};
+    }
+    return id;
+}
+
+bool ProjectStore::deleteFailureMode(const QString& id)
+{
+    QSqlQuery q(OrmManager::instance().database());
+    q.prepare(QStringLiteral("DELETE FROM fmea_failure_event WHERE id=?"));
+    q.addBindValue(id);
+    if (!q.exec()) {
+        fail(q.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool ProjectStore::recordKpiSnapshot()
+{
+    int h = 0, m = 0, l = 0;
+    QVector<QPointF> points;
+    for (const FailureModeRow& row : failureModes()) {
+        if (row.ap == QLatin1String("H"))
+            ++h;
+        else if (row.ap == QLatin1String("L"))
+            ++l;
+        else
+            ++m;
+        points.append(QPointF(row.occurrence, row.severity));
+    }
+    FmeaKpiSnapshotRepositoryOrm repo;
+    const QString kind = m_scale.kind == FmeaSeverityScale::Kind::AiagVda
+        ? QStringLiteral("sod")
+        : QStringLiteral("military");
+    if (!repo.insertSnapshot(m_uuid, kind, -1, QDateTime::currentDateTimeUtc(), h, m, l, 0, points)) {
+        fail(QStringLiteral("写入 KPI 快照失败"));
+        return false;
+    }
+    return true;
+}

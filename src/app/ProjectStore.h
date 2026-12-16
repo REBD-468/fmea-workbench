@@ -1,0 +1,86 @@
+#pragma once
+
+#include "core/Domain/FmeaSeverityScale.h"
+
+#include <QString>
+#include <QVector>
+#include <QPointF>
+
+struct ModuleRow {
+    QString uuid;
+    QString name;
+    QString showId;
+    QString parentUuid;
+};
+
+struct PhaseRow {
+    QString taskId;
+    QString moduleUuid;
+    int phase = 0;
+    QString name;
+    QString describe;
+    double hours = 0;
+};
+
+struct FailureModeRow {
+    QString id;
+    QString description;
+    QString owner;
+    int phaseNumber = -1;
+    int severity = 1;
+    int occurrence = 1;
+    int detection = 10;
+    QString ap;
+};
+
+class ProjectStore
+{
+public:
+    bool isOpen() const { return m_open; }
+    QString path() const { return m_path; }
+    QString uuid() const { return m_uuid; }
+    QString name() const { return m_name; }
+    const FmeaSeverityScale& scale() const { return m_scale; }
+    QString lastError() const { return m_error; }
+
+    bool create(const QString& path, const QString& name, bool military);
+    bool open(const QString& path);
+    void close();
+
+    QVector<ModuleRow> modules() const;
+    QString addModule(const QString& parentUuid, const QString& name);
+    bool renameModule(const QString& uuid, const QString& name);
+    bool deleteModule(const QString& uuid);
+    bool exportModules(const QString& filePath) const;
+    bool importModules(const QString& filePath);
+
+    QVector<PhaseRow> phases() const;
+    QString addPhase(const QString& moduleUuid, const QString& name, double hours, const QString& describe);
+    bool updatePhase(const QString& taskId, const QString& name, double hours, const QString& describe);
+    bool deletePhase(const QString& taskId);
+    bool exportPhases(const QString& filePath) const;
+    bool importPhases(const QString& filePath);
+
+    QVector<FailureModeRow> failureModes() const;
+    QString addFailureMode(const QString& owner, int phaseNumber, const QString& description,
+        int severity, int occurrence, int detection);
+    bool deleteFailureMode(const QString& id);
+
+    bool recordKpiSnapshot();
+
+private:
+    bool writeScaleMemo();
+    bool loadScaleMemo();
+    QString insertModule(const QString& parentUuid, const QString& name, const QString& showId, const QString& uuid);
+    QString nextShowId(const QString& parentUuid) const;
+    QStringList subtree(const QString& uuid) const;
+    QString apFor(int severity, int occurrence, int detection) const;
+    void fail(const QString& text);
+
+    bool m_open = false;
+    QString m_path;
+    QString m_uuid;
+    QString m_name;
+    QString m_error;
+    FmeaSeverityScale m_scale;
+};

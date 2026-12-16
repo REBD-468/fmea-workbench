@@ -1,0 +1,10 @@
+build/
+out/
+.vs/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+*.user
+*.proj
+*.db
+*.sqlite
