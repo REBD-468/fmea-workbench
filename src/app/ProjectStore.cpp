@@ -9,6 +9,10 @@
 #include "QtSharedOrm/ProjectMetaRepository.h"
 
 #include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QHash>
+#include <QSet>
 #include <QStringList>
 #include <QFile>
 #include <QJsonArray>
@@ -786,6 +790,304 @@ bool ProjectStore::importExcel(const QString& filePath)
                 return false;
             }
         }
+    }
+    if (!db.commit()) {
+        fail(db.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool ProjectStore::reparentModule(const QString& uuid, const QString& newParentUuid)
+{
+    if (!m_open || uuid.isEmpty() || uuid == newParentUuid)
+        return false;
+    QHash<QString, QString> parents;
+    for (const ModuleRow& row : modules())
+        parents.insert(row.uuid, row.parentUuid);
+    if (!parents.contains(uuid)) {
+        fail(QStringLiteral("找不到组成节点"));
+        return false;
+    }
+    for (QString cursor = newParentUuid; !cursor.isEmpty(); cursor = parents.value(cursor)) {
+        if (cursor == uuid) {
+            fail(QStringLiteral("不能把节点移到自己的下级"));
+            return false;
+        }
+    }
+    const QString showId = nextShowId(newParentUuid);
+    QSqlQuery q(OrmManager::instance().database());
+    q.prepare(QStringLiteral(
+        "UPDATE ReliabilityModule SET parentUuid=?, showId=?, moduleType=? WHERE uuid=? AND project_uuid=?"));
+    q.addBindValue(newParentUuid);
+    q.addBindValue(showId);
+    q.addBindValue(newParentUuid.isEmpty() ? QStringLiteral("system") : QStringLiteral("subsystem"));
+    q.addBindValue(uuid);
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        fail(q.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool ProjectStore::importSnapshotDirectory(const QString& directory)
+{
+    QDir dir(directory);
+    if (!dir.exists()) {
+        fail(QStringLiteral("快照目录不存在"));
+        return false;
+    }
+    const QStringList treeNames = dir.entryList({QStringLiteral("*_module_tree.json")}, QDir::Files);
+    const QStringList phaseNames = dir.entryList({QStringLiteral("*_phases.json")}, QDir::Files);
+    const QStringList fmeaNames = dir.entryList({QStringLiteral("*_fmea.json")}, QDir::Files);
+    QString stem;
+    for (const QString& name : treeNames) {
+        const QString candidate = name.left(name.size() - QStringLiteral("_module_tree.json").size());
+        if (phaseNames.contains(candidate + QStringLiteral("_phases.json"))
+            && fmeaNames.contains(candidate + QStringLiteral("_fmea.json"))) {
+            stem = candidate;
+            break;
+        }
+    }
+    if (stem.isEmpty()) {
+        fail(QStringLiteral("目录里需要成套的 module_tree、phases、fmea JSON"));
+        return false;
+    }
+    auto readObject = [&](const QString& suffix, QJsonObject* out) {
+        QFile file(dir.filePath(stem + suffix));
+        if (!file.open(QIODevice::ReadOnly))
+            return false;
+        const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+        if (!doc.isObject())
+            return false;
+        *out = doc.object();
+        return true;
+    };
+    QJsonObject tree;
+    QJsonObject phasesDoc;
+    QJsonObject fmeaDoc;
+    if (!readObject(QStringLiteral("_module_tree.json"), &tree)
+        || !readObject(QStringLiteral("_phases.json"), &phasesDoc)
+        || !readObject(QStringLiteral("_fmea.json"), &fmeaDoc)) {
+        fail(QStringLiteral("快照 JSON 无法读取"));
+        return false;
+    }
+    const QJsonArray nodes = tree.value(QStringLiteral("nodes")).toArray();
+    const QJsonArray phaseRows = phasesDoc.value(QStringLiteral("phases")).toArray();
+    const QJsonArray events = fmeaDoc.value(QStringLiteral("failureEventRoots")).toArray();
+    if (nodes.isEmpty()) {
+        fail(QStringLiteral("组成树快照没有节点"));
+        return false;
+    }
+
+    QSqlDatabase db = OrmManager::instance().database();
+    if (!db.transaction())
+        return false;
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral(
+        "DELETE FROM fmea_failure_event WHERE owner IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?)"));
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        db.rollback();
+        fail(q.lastError().text());
+        return false;
+    }
+    q.prepare(QStringLiteral(
+        "DELETE FROM RBDPhaseTask WHERE module_uuid IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?)"));
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        db.rollback();
+        fail(q.lastError().text());
+        return false;
+    }
+    q.prepare(QStringLiteral("DELETE FROM ReliabilityModule WHERE project_uuid=?"));
+    q.addBindValue(m_uuid);
+    if (!q.exec()) {
+        db.rollback();
+        fail(q.lastError().text());
+        return false;
+    }
+
+    QHash<QString, QJsonObject> pendingNodes;
+    QString rootUuid;
+    for (const QJsonValue& value : nodes) {
+        const QJsonObject node = value.toObject();
+        const QString uuid = node.value(QStringLiteral("uuid")).toString();
+        if (uuid.isEmpty())
+            continue;
+        pendingNodes.insert(uuid, node);
+        if (node.value(QStringLiteral("parentUuid")).toString().isEmpty())
+            rootUuid = uuid;
+    }
+    QSet<QString> insertedNodes;
+    int guard = pendingNodes.size() + 2;
+    while (insertedNodes.size() < pendingNodes.size() && guard-- > 0) {
+        const auto keys = pendingNodes.keys();
+        bool progressed = false;
+        for (const QString& uuid : keys) {
+            if (insertedNodes.contains(uuid))
+                continue;
+            const QJsonObject node = pendingNodes.value(uuid);
+            const QString parent = node.value(QStringLiteral("parentUuid")).toString();
+            if (!parent.isEmpty() && !insertedNodes.contains(parent))
+                continue;
+            if (insertModule(parent, node.value(QStringLiteral("name")).toString(),
+                    node.value(QStringLiteral("showId")).toString(QStringLiteral("1")), uuid).isEmpty()) {
+                db.rollback();
+                return false;
+            }
+            insertedNodes.insert(uuid);
+            progressed = true;
+        }
+        if (!progressed)
+            break;
+    }
+    if (insertedNodes.size() != pendingNodes.size()) {
+        db.rollback();
+        fail(QStringLiteral("组成树父子关系无法展开"));
+        return false;
+    }
+    if (rootUuid.isEmpty() && !insertedNodes.isEmpty())
+        rootUuid = *insertedNodes.constBegin();
+
+    int fallbackPhase = 1;
+    for (const QJsonValue& value : phaseRows) {
+        const QJsonObject phase = value.toObject();
+        if (phase.value(QStringLiteral("taskPhase")).toInt() < 0)
+            continue;
+        q.prepare(QStringLiteral(
+            "INSERT INTO RBDPhaseTask(task_id,module_uuid,enable,task_phase,task_name,task_describe,task_time) "
+            "VALUES(?,?,1,?,?,?,?)"));
+        q.addBindValue(phase.value(QStringLiteral("taskId")).toString(
+            QUuid::createUuid().toString(QUuid::WithoutBraces)));
+        q.addBindValue(rootUuid);
+        const int phaseNumber = phase.value(QStringLiteral("taskPhase")).toInt(fallbackPhase);
+        q.addBindValue(phaseNumber);
+        q.addBindValue(phase.value(QStringLiteral("taskName")).toString());
+        q.addBindValue(phase.value(QStringLiteral("taskDescribe")).toString());
+        q.addBindValue(phase.value(QStringLiteral("taskTime")).toDouble(1));
+        if (!q.exec()) {
+            db.rollback();
+            fail(q.lastError().text());
+            return false;
+        }
+        ++fallbackPhase;
+    }
+
+    QHash<QString, QJsonObject> eventById;
+    QHash<QString, QString> parentOf;
+    for (const QJsonValue& value : events) {
+        const QJsonObject event = value.toObject();
+        const QString id = event.value(QStringLiteral("id")).toString();
+        if (id.isEmpty())
+            continue;
+        eventById.insert(id, event);
+        for (const QJsonValue& child : event.value(QStringLiteral("childIds")).toArray())
+            parentOf.insert(child.toString(), id);
+    }
+    QSet<QString> insertedEvents;
+    guard = eventById.size() + 2;
+    while (insertedEvents.size() < eventById.size() && guard-- > 0) {
+        bool progressed = false;
+        const auto ids = eventById.keys();
+        for (const QString& id : ids) {
+            if (insertedEvents.contains(id))
+                continue;
+            const QString parentId = parentOf.value(id);
+            if (!parentId.isEmpty() && !insertedEvents.contains(parentId))
+                continue;
+            const QJsonObject event = eventById.value(id);
+            const QJsonObject sod = event.value(QStringLiteral("sod")).toObject();
+            const QJsonObject attributes = event.value(QStringLiteral("attributes")).toObject();
+            int severity = sod.value(QStringLiteral("severity")).toInt();
+            if (severity < 1)
+                severity = m_scale.minValue;
+            severity = m_scale.clamp(severity);
+            int occurrence = sod.value(QStringLiteral("occurrence")).toInt();
+            if (occurrence < 1)
+                occurrence = 1;
+            occurrence = qBound(1, occurrence, 10);
+            int detection = sod.value(QStringLiteral("detection")).toInt();
+            if (detection < 1)
+                detection = 10;
+            detection = qBound(1, detection, 10);
+            const QString probLevel = sod.value(QStringLiteral("probLevel")).toString();
+            const int phaseNumber = event.value(QStringLiteral("phaseNumber")).toInt(-1);
+            const QString owner = event.value(QStringLiteral("owner")).toString();
+            const QString ap = apFor(severity, occurrence, detection);
+            q.prepare(QStringLiteral(
+                "INSERT INTO fmea_failure_event(id,description,owner,type,parentId,phaseNumber,severity,occurrence,detection,ap,failureModeCode) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)"));
+            q.addBindValue(id);
+            q.addBindValue(event.value(QStringLiteral("description")).toString());
+            q.addBindValue(owner);
+            q.addBindValue(parentId.isEmpty() ? 0 : 1);
+            q.addBindValue(parentId);
+            q.addBindValue(phaseNumber);
+            q.addBindValue(severity);
+            q.addBindValue(occurrence);
+            q.addBindValue(detection);
+            q.addBindValue(ap);
+            q.addBindValue(attributes.value(QStringLiteral("failure_mode_code")).toString());
+            if (!q.exec()) {
+                db.rollback();
+                fail(q.lastError().text());
+                return false;
+            }
+            if (!probLevel.trimmed().isEmpty()) {
+                q.prepare(QStringLiteral("UPDATE fmea_failure_event SET probLevel=?, riskIndex=? WHERE id=?"));
+                q.addBindValue(probLevel.trimmed().toUpper().left(1));
+                q.addBindValue(sod.value(QStringLiteral("riskIndex")).toInt());
+                q.addBindValue(id);
+                if (!q.exec()) {
+                    db.rollback();
+                    fail(q.lastError().text());
+                    return false;
+                }
+            } else if (!stampMilitaryRisk(q, id, severity, occurrence, QString())) {
+                db.rollback();
+                return false;
+            }
+            const QJsonArray effects = event.value(QStringLiteral("effects")).toArray();
+            if (!effects.isEmpty()) {
+                const QJsonObject effect = effects.first().toObject();
+                const QString local = effect.value(QStringLiteral("localEffect")).toString();
+                const QString higher = effect.value(QStringLiteral("cascadingEffect")).toString();
+                const QString finalEffect = effect.value(QStringLiteral("finalEffect")).toString();
+                const QString rationale = effect.value(QStringLiteral("severityRationale")).toString();
+                if (!local.isEmpty() || !higher.isEmpty() || !finalEffect.isEmpty() || !rationale.isEmpty()) {
+                    q.prepare(QStringLiteral(
+                        "INSERT INTO fmea_failure_effect(id,eventId,description,localEffect,cascadingEffect,finalEffect,severity,localSeverity,cascadingSeverity,severityRationale) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?)"));
+                    q.addBindValue(effect.value(QStringLiteral("id")).toString(
+                        QUuid::createUuid().toString(QUuid::WithoutBraces)));
+                    q.addBindValue(id);
+                    q.addBindValue(local);
+                    q.addBindValue(local);
+                    q.addBindValue(higher);
+                    q.addBindValue(finalEffect);
+                    q.addBindValue(severity);
+                    q.addBindValue(severity);
+                    q.addBindValue(severity);
+                    q.addBindValue(rationale);
+                    if (!q.exec()) {
+                        db.rollback();
+                        fail(q.lastError().text());
+                        return false;
+                    }
+                }
+            }
+            insertedEvents.insert(id);
+            progressed = true;
+        }
+        if (!progressed)
+            break;
+    }
+    if (insertedEvents.size() != eventById.size()) {
+        db.rollback();
+        fail(QStringLiteral("故障模式父子关系无法展开"));
+        return false;
     }
     if (!db.commit()) {
         fail(db.lastError().text());

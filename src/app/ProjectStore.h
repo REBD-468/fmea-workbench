@@ -82,6 +82,8 @@ public:
         const QString& probLevel = QString(), const QString& severityRationale = QString());
     bool deleteFailureMode(const QString& id);
     bool importExcel(const QString& filePath);
+    bool importSnapshotDirectory(const QString& directory);
+    bool reparentModule(const QString& uuid, const QString& newParentUuid);
 
     bool recordKpiSnapshot();
 

@@ -57,6 +57,8 @@ private:
     void fillEditor(int row);
     void onDeleteFailureMode();
     void onImportExcel();
+    void onImportSnapshotDirectory();
+    void onImportExcelViaPython();
     void onEditTemplateRules();
     void onCheckIntegrity();
     void showModeCard(int row);

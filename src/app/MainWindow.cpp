@@ -10,8 +10,10 @@
 #include "qcustomplot.h"
 
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -28,15 +30,65 @@
 #include <QScrollArea>
 #include <QMenu>
 #include <QMenuBar>
+#include <QProcess>
+#include <QTemporaryDir>
 #include <QMessageBox>
 #include <QSpinBox>
 #include <QSplitter>
+#include <functional>
 #include <utility>
+#include <QDropEvent>
+#include <QFileInfo>
 #include <QStatusBar>
+#include <QTimer>
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QUuid>
 #include <QVBoxLayout>
+
+class ModuleTree : public QTreeWidget
+{
+public:
+    explicit ModuleTree(QWidget* parent = nullptr)
+        : QTreeWidget(parent)
+    {
+        setDragEnabled(true);
+        setAcceptDrops(true);
+        setDragDropMode(QAbstractItemView::InternalMove);
+        setDefaultDropAction(Qt::MoveAction);
+        setSelectionMode(QAbstractItemView::SingleSelection);
+    }
+
+    std::function<void(const QString&, const QString&)> reparented;
+
+protected:
+    void dropEvent(QDropEvent* event) override
+    {
+        QTreeWidgetItem* moving = currentItem();
+        const QString uuid = moving ? moving->data(0, Qt::UserRole).toString() : QString();
+        QTreeWidget::dropEvent(event);
+        if (uuid.isEmpty() || !reparented)
+            return;
+        QTreeWidgetItem* item = findUuid(invisibleRootItem(), uuid);
+        const QString parent = item && item->parent()
+            ? item->parent()->data(0, Qt::UserRole).toString()
+            : QString();
+        reparented(uuid, parent);
+    }
+
+private:
+    static QTreeWidgetItem* findUuid(QTreeWidgetItem* node, const QString& uuid)
+    {
+        for (int i = 0; i < node->childCount(); ++i) {
+            QTreeWidgetItem* child = node->child(i);
+            if (child->data(0, Qt::UserRole).toString() == uuid)
+                return child;
+            if (QTreeWidgetItem* nested = findUuid(child, uuid))
+                return nested;
+        }
+        return nullptr;
+    }
+};
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
@@ -77,6 +129,8 @@ void MainWindow::buildUi()
     fmMenu->addAction(tr("编辑"), this, &MainWindow::onEditFailureMode);
     fmMenu->addAction(tr("删除"), this, &MainWindow::onDeleteFailureMode);
     fmMenu->addAction(tr("从 Excel 导入"), this, &MainWindow::onImportExcel);
+    fmMenu->addAction(tr("导入 Python 快照目录"), this, &MainWindow::onImportSnapshotDirectory);
+    fmMenu->addAction(tr("Excel 经 Python 导入"), this, &MainWindow::onImportExcelViaPython);
     fmMenu->addAction(tr("Excel 列规则"), this, &MainWindow::onEditTemplateRules);
     fmMenu->addAction(tr("检查完整性"), this, &MainWindow::onCheckIntegrity);
     fmMenu->addAction(tr("记录 KPI 快照"), this, &MainWindow::onRecordKpi);
@@ -86,8 +140,38 @@ void MainWindow::buildUi()
     ccgMenu->addAction(tr("编辑成员"), this, &MainWindow::onEditCcgMembers);
     ccgMenu->addAction(tr("删除组"), this, &MainWindow::onDeleteCcg);
 
-    m_modules = new QTreeWidget;
+    auto* moduleTree = new ModuleTree;
+    moduleTree->reparented = [this](const QString& uuid, const QString& parent) {
+        if (!m_store.reparentModule(uuid, parent))
+            QMessageBox::warning(this, tr("组成结构"), m_store.lastError());
+        refreshModules();
+    };
+    m_modules = moduleTree;
     m_modules->setHeaderLabels({tr("标识"), tr("名称")});
+    m_modules->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_modules, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        QTreeWidgetItem* item = m_modules->itemAt(pos);
+        if (item)
+            m_modules->setCurrentItem(item);
+        QMenu menu(this);
+        menu.addAction(tr("添加子节点"), this, &MainWindow::onAddModule);
+        menu.addAction(tr("重命名"), this, &MainWindow::onRenameModule);
+        if (item && item->parent()) {
+            const QString uuid = item->data(0, Qt::UserRole).toString();
+            const QString grand = item->parent()->parent()
+                ? item->parent()->parent()->data(0, Qt::UserRole).toString()
+                : QString();
+            menu.addAction(tr("上移一层"), this, [this, uuid, grand] {
+                QTimer::singleShot(0, this, [this, uuid, grand] {
+                    if (!m_store.reparentModule(uuid, grand))
+                        QMessageBox::warning(this, tr("组成结构"), m_store.lastError());
+                    refreshModules();
+                });
+            });
+        }
+        menu.addAction(tr("删除"), this, &MainWindow::onDeleteModule);
+        menu.exec(m_modules->viewport()->mapToGlobal(pos));
+    });
     m_modules->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
     auto* moduleDock = new QDockWidget(tr("组成结构"), this);
     moduleDock->setWidget(m_modules);
@@ -261,9 +345,9 @@ QString MainWindow::selectedPhaseTaskId() const
 int MainWindow::selectedPhaseNumber() const
 {
     QTreeWidgetItem* item = m_phases->currentItem();
-    if (!item)
+    if (!item || item->data(0, Qt::UserRole).toString().isEmpty())
         return -1;
-    return item->text(0).toInt();
+    return item->data(0, Qt::UserRole + 1).toInt();
 }
 
 void MainWindow::refreshAll()
@@ -315,16 +399,24 @@ void MainWindow::refreshPhases()
     QHash<QString, QString> names;
     for (const ModuleRow& row : m_store.modules())
         names.insert(row.uuid, row.name);
+    QHash<QString, QTreeWidgetItem*> owners;
     for (const PhaseRow& row : m_store.phases()) {
+        QTreeWidgetItem* owner = owners.value(row.moduleUuid);
+        if (!owner) {
+            owner = new QTreeWidgetItem({names.value(row.moduleUuid, row.moduleUuid)});
+            m_phases->addTopLevelItem(owner);
+            owners.insert(row.moduleUuid, owner);
+        }
         auto* item = new QTreeWidgetItem({
             QString::number(row.phase),
             row.name,
             QString::number(row.hours)
         });
         item->setData(0, Qt::UserRole, row.taskId);
-        item->setToolTip(1, names.value(row.moduleUuid));
-        m_phases->addTopLevelItem(item);
+        item->setData(0, Qt::UserRole + 1, row.phase);
+        owner->addChild(item);
     }
+    m_phases->expandAll();
 }
 
 void MainWindow::refreshFailureModes()
@@ -861,6 +953,72 @@ void MainWindow::onCheckIntegrity()
     statusBar()->showMessage(result.passed()
         ? tr("完整性检查通过，%1 条提示").arg(result.warningCount)
         : tr("完整性检查：%1 个错误，%2 条提示").arg(result.blockingErrorCount).arg(result.warningCount));
+}
+
+void MainWindow::onImportSnapshotDirectory()
+{
+    if (!m_store.isOpen())
+        return;
+    const QString directory = QFileDialog::getExistingDirectory(this, tr("导入 Python 快照目录"));
+    if (directory.isEmpty())
+        return;
+    if (QMessageBox::question(this, tr("导入 Python 快照"),
+            tr("将用该目录中的组成树、任务阶段和故障模式替换当前项目。阶段 RBD 文件不导入。是否继续？"))
+        != QMessageBox::Yes)
+        return;
+    if (!m_store.importSnapshotDirectory(directory)) {
+        QMessageBox::warning(this, tr("导入 Python 快照"), m_store.lastError());
+        return;
+    }
+    refreshAll();
+}
+
+void MainWindow::onImportExcelViaPython()
+{
+    if (!m_store.isOpen())
+        return;
+    const QString workbook = QFileDialog::getOpenFileName(this, tr("Excel 经 Python 导入"), QString(),
+        tr("Excel (*.xlsx *.xlsm)"));
+    if (workbook.isEmpty())
+        return;
+    QString script;
+    const QString besideExe = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("excel_fmea_to_snapshots.py"));
+    const QString inSource = QDir(QCoreApplication::applicationDirPath()).filePath(
+        QStringLiteral("../../tools/excel_fmea_to_snapshots.py"));
+    if (QFileInfo::exists(besideExe))
+        script = besideExe;
+    else if (QFileInfo::exists(inSource))
+        script = QFileInfo(inSource).absoluteFilePath();
+    if (script.isEmpty()) {
+        QMessageBox::warning(this, tr("Excel 经 Python 导入"), tr("找不到 excel_fmea_to_snapshots.py"));
+        return;
+    }
+    QTemporaryDir temp;
+    if (!temp.isValid())
+        return;
+    QString program = QStringLiteral("python");
+    QStringList args{script, workbook, QStringLiteral("-o"), temp.path(),
+        QStringLiteral("--phase-count"), QStringLiteral("99"),
+        QStringLiteral("--canonical-phases"), QString()};
+    QProcess probe;
+    probe.start(QStringLiteral("py"), {QStringLiteral("-3"), QStringLiteral("-c"), QStringLiteral("import sys")});
+    if (probe.waitForStarted(3000) && probe.waitForFinished(8000) && probe.exitCode() == 0) {
+        program = QStringLiteral("py");
+        args.prepend(QStringLiteral("-3"));
+    }
+    QProcess process;
+    process.start(program, args);
+    if (!process.waitForStarted(5000) || !process.waitForFinished(120000) || process.exitCode() != 0) {
+        const QString detail = QString::fromUtf8(process.readAllStandardError());
+        QMessageBox::warning(this, tr("Excel 经 Python 导入"),
+            detail.isEmpty() ? tr("Python 转换失败。需要已安装 Python 和 openpyxl。") : detail);
+        return;
+    }
+    if (!m_store.importSnapshotDirectory(temp.path())) {
+        QMessageBox::warning(this, tr("Excel 经 Python 导入"), m_store.lastError());
+        return;
+    }
+    refreshAll();
 }
 
 void MainWindow::onImportExcel()
