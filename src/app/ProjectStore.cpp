@@ -17,6 +17,7 @@
 #include <QStringList>
 #include <QFile>
 #include <QJsonArray>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSqlError>
@@ -161,7 +162,48 @@ bool ProjectStore::loadScaleMemo()
     return true;
 }
 
-QString ProjectStore::insertModule(const QString& parentUuid, const QString& name, const QString& showId, const QString& uuid)
+bool ProjectStore::saveExcelLayoutJson(const QString& json)
+{
+    BaseDbContext ctx;
+    if (!ctx.openSQLite(m_path, QStringLiteral("rel_db")))
+        return false;
+    ProjectMetaRepository repo(&ctx);
+    const QString now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    return repo.upsertMemo(m_uuid, QStringLiteral("fmea_excel_layout"), json, now);
+}
+
+bool ProjectStore::clearExcelLayout()
+{
+    return saveExcelLayoutJson(QString());
+}
+
+ExcelImportLayout ProjectStore::excelImportLayout() const
+{
+    ExcelImportLayout layout;
+    BaseDbContext ctx;
+    if (!ctx.openSQLite(m_path, QStringLiteral("rel_db")))
+        return layout;
+    ProjectMetaRepository repo(&ctx);
+    const QString raw = repo.loadMemoMap(m_uuid).value(QStringLiteral("fmea_excel_layout"));
+    const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
+    if (!doc.isObject())
+        return layout;
+    const QJsonArray columns = doc.object().value(QStringLiteral("columns")).toArray();
+    for (const QJsonValue& value : columns) {
+        const QJsonObject item = value.toObject();
+        const QString key = item.value(QStringLiteral("key")).toString();
+        const QString header = item.value(QStringLiteral("header")).toString();
+        if (key.isEmpty() || header.isEmpty())
+            continue;
+        layout.columns.push_back(ExcelExportColumn{key, header});
+    }
+    layout.occurrenceIsLetter = doc.object().value(QStringLiteral("occurrenceIsLetter")).toBool();
+    layout.present = !layout.columns.isEmpty();
+    return layout;
+}
+
+QString ProjectStore::insertModule(const QString& parentUuid, const QString& name, const QString& showId, const QString& uuid,
+    const QString& description)
 {
     QSqlQuery q(OrmManager::instance().database());
     q.prepare(QStringLiteral(
@@ -170,7 +212,7 @@ QString ProjectStore::insertModule(const QString& parentUuid, const QString& nam
     q.addBindValue(uuid);
     q.addBindValue(name);
     q.addBindValue(showId);
-    q.addBindValue(QString());
+    q.addBindValue(description);
     q.addBindValue(parentUuid.isEmpty() ? QStringLiteral("system") : QStringLiteral("subsystem"));
     q.addBindValue(parentUuid);
     q.addBindValue(QString());
@@ -205,7 +247,7 @@ QVector<ModuleRow> ProjectStore::modules() const
         return rows;
     QSqlQuery q(OrmManager::instance().database());
     q.prepare(QStringLiteral(
-        "SELECT uuid,name,showId,parentUuid FROM ReliabilityModule WHERE project_uuid=? ORDER BY showId"));
+        "SELECT uuid,name,showId,parentUuid,IFNULL(description,'') FROM ReliabilityModule WHERE project_uuid=? ORDER BY showId"));
     q.addBindValue(m_uuid);
     if (!q.exec())
         return rows;
@@ -215,6 +257,7 @@ QVector<ModuleRow> ProjectStore::modules() const
         row.name = q.value(1).toString();
         row.showId = q.value(2).toString();
         row.parentUuid = q.value(3).toString();
+        row.description = q.value(4).toString();
         rows.push_back(row);
     }
     return rows;
@@ -997,7 +1040,7 @@ bool ProjectStore::importExcel(const QString& filePath)
         return false;
     }
     for (const ExcelModule& node : book.modules) {
-        if (insertModule(node.parentUuid, node.name, node.showId, node.uuid).isEmpty()) {
+        if (insertModule(node.parentUuid, node.name, node.showId, node.uuid, node.function).isEmpty()) {
             db.rollback();
             return false;
         }
@@ -1079,6 +1122,17 @@ bool ProjectStore::importExcel(const QString& filePath)
         fail(db.lastError().text());
         return false;
     }
+    QJsonArray columns;
+    for (const ExcelImportColumn& column : book.columns) {
+        QJsonObject item;
+        item.insert(QStringLiteral("key"), column.key);
+        item.insert(QStringLiteral("header"), column.header);
+        columns.append(item);
+    }
+    QJsonObject layout;
+    layout.insert(QStringLiteral("columns"), columns);
+    layout.insert(QStringLiteral("occurrenceIsLetter"), book.occurrenceIsLetter);
+    saveExcelLayoutJson(QString::fromUtf8(QJsonDocument(layout).toJson(QJsonDocument::Compact)));
     return true;
 }
 
@@ -1387,6 +1441,7 @@ bool ProjectStore::importSnapshotDirectory(const QString& directory)
         fail(db.lastError().text());
         return false;
     }
+    clearExcelLayout();
     return true;
 }
 

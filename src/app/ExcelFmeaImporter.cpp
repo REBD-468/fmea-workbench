@@ -5,7 +5,9 @@
 
 #include <QHash>
 #include <QRegularExpression>
+#include <QSet>
 #include <QUuid>
+#include <algorithm>
 
 namespace {
 
@@ -183,6 +185,43 @@ ExcelFmeaBook readFmeaWorkbook(const QString& path, const FmeaSeverityScale& sca
         lastCol = qBound(1, lastCol, 40);
         const int headerRow = findHeaderRow(doc, lastRow, lastCol);
         const Cols cols = detectColumns(doc, headerRow, lastCol, rules);
+        if (sheetIndex == 0 && book.columns.isEmpty()) {
+            QVector<ExcelImportColumn> found;
+            auto add = [&](const QString& key, int column) {
+                if (column <= 0)
+                    return;
+                ExcelImportColumn item;
+                item.key = key;
+                item.column = column;
+                item.header = cellText(doc, headerRow, column);
+                if (item.header.isEmpty())
+                    item.header = key;
+                found.push_back(item);
+            };
+            add(QStringLiteral("code"), cols.code);
+            add(QStringLiteral("name"), cols.name);
+            add(QStringLiteral("function"), cols.function);
+            add(QStringLiteral("modeCode"), cols.modeCode);
+            add(QStringLiteral("mode"), cols.mode);
+            add(QStringLiteral("cause"), cols.cause);
+            add(QStringLiteral("phase"), cols.phase);
+            add(QStringLiteral("local"), cols.localEffect);
+            add(QStringLiteral("higher"), cols.higherEffect);
+            add(QStringLiteral("final"), cols.finalEffect);
+            add(QStringLiteral("severity"), cols.severity);
+            add(QStringLiteral("occurrence"), cols.occurrence);
+            add(QStringLiteral("detection"), cols.detection);
+            std::sort(found.begin(), found.end(), [](const ExcelImportColumn& a, const ExcelImportColumn& b) {
+                return a.column < b.column;
+            });
+            QSet<int> used;
+            for (const ExcelImportColumn& item : found) {
+                if (used.contains(item.column))
+                    continue;
+                used.insert(item.column);
+                book.columns.push_back(item);
+            }
+        }
 
         QString sheetParent = rootId;
         if (sheetIndex > 0) {
@@ -214,6 +253,7 @@ ExcelFmeaBook readFmeaWorkbook(const QString& path, const FmeaSeverityScale& sca
                     node.uuid = newId();
                     node.parentUuid = sheetParent;
                     node.name = name.isEmpty() ? code : name;
+                    node.function = cellText(doc, row, cols.function);
                     const int n = ++rowNodes;
                     node.showId = code.isEmpty()
                         ? QStringLiteral("%1.%2").arg(sheetIndex == 0 ? QStringLiteral("1") : QStringLiteral("1.%1").arg(sheetIndex)).arg(n)
@@ -260,6 +300,7 @@ ExcelFmeaBook readFmeaWorkbook(const QString& path, const FmeaSeverityScale& sca
                 if (scale.kind == FmeaSeverityScale::Kind::GjbZ1391
                     && occurrenceText.size() == 1
                     && occurrenceText.at(0) >= QChar(u'A') && occurrenceText.at(0) <= QChar(u'E')) {
+                    book.occurrenceIsLetter = true;
                     fm.probLevel = occurrenceText;
                     static const int kBandOccurrence[] = {1, 3, 5, 7, 9};
                     fm.occurrence = kBandOccurrence[occurrenceText.at(0).unicode() - QChar(u'A').unicode()];

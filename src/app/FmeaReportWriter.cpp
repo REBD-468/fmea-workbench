@@ -43,16 +43,18 @@ bool included(const FmeaReportRow& row, FmeaReportFilter filter)
 }
 
 bool writeSheet(const QString& path, const QString& title, const QStringList& headers,
-    const QVector<QStringList>& body, QString* error)
+    const QVector<QStringList>& body, bool importFormat, QString* error)
 {
     QXlsx::Document doc;
-    doc.write(1, 1, title);
+    const int headerRow = importFormat ? 1 : 2;
+    if (!importFormat)
+        doc.write(1, 1, title);
     for (int col = 0; col < headers.size(); ++col)
-        doc.write(2, col + 1, headers.at(col));
+        doc.write(headerRow, col + 1, headers.at(col));
     for (int row = 0; row < body.size(); ++row) {
         const QStringList& cells = body.at(row);
         for (int col = 0; col < cells.size(); ++col)
-            doc.write(row + 3, col + 1, cells.at(col));
+            doc.write(row + headerRow + 1, col + 1, cells.at(col));
     }
     if (!doc.saveAs(path)) {
         if (error)
@@ -82,6 +84,7 @@ QVector<FmeaReportRow> buildFmeaReportRows(const ProjectStore& store, FmeaReport
         const ModuleRow module = modules.value(mode.owner);
         row.ownerName = module.name.isEmpty() ? mode.owner : module.name;
         row.ownerCode = module.showId;
+        row.function = module.description;
         row.phase = phaseNames.value(mode.owner + QLatin1Char('|') + QString::number(mode.phaseNumber));
         if (row.phase.isEmpty() && mode.phaseNumber >= 0)
             row.phase = QString::number(mode.phaseNumber);
@@ -129,8 +132,53 @@ QVector<FmeaReportRow> buildFmeaReportRows(const ProjectStore& store, FmeaReport
     return rows;
 }
 
-bool writeFmeaReport(const QString& path, const QString& title, const QVector<FmeaReportRow>& rows, QString* error)
+QString importCell(const FmeaReportRow& row, const QString& key, bool occurrenceIsLetter)
 {
+    if (key == QLatin1String("code"))
+        return row.ownerCode;
+    if (key == QLatin1String("name"))
+        return row.ownerName;
+    if (key == QLatin1String("function"))
+        return row.function;
+    if (key == QLatin1String("modeCode"))
+        return row.modeCode;
+    if (key == QLatin1String("mode"))
+        return row.description;
+    if (key == QLatin1String("cause"))
+        return row.causes;
+    if (key == QLatin1String("phase"))
+        return row.phase;
+    if (key == QLatin1String("local"))
+        return row.localEffect;
+    if (key == QLatin1String("higher"))
+        return row.higherEffect;
+    if (key == QLatin1String("final"))
+        return row.finalEffect;
+    if (key == QLatin1String("severity"))
+        return QString::number(row.severity);
+    if (key == QLatin1String("occurrence"))
+        return occurrenceIsLetter && !row.probLevel.isEmpty() ? row.probLevel : QString::number(row.occurrence);
+    if (key == QLatin1String("detection"))
+        return QString::number(row.detection);
+    return {};
+}
+
+bool writeFmeaReport(const QString& path, const QString& title, const QVector<FmeaReportRow>& rows,
+    const ExcelImportLayout& layout, QString* error)
+{
+    if (layout.present) {
+        QStringList headers;
+        QVector<QStringList> body;
+        for (const ExcelExportColumn& column : layout.columns)
+            headers.append(column.header);
+        for (const FmeaReportRow& row : rows) {
+            QStringList cells;
+            for (const ExcelExportColumn& column : layout.columns)
+                cells.append(importCell(row, column.key, layout.occurrenceIsLetter));
+            body.push_back(cells);
+        }
+        return writeSheet(path, title, headers, body, true, error);
+    }
     const QStringList headers = {
         QStringLiteral("编码"), QStringLiteral("产品"), QStringLiteral("故障模式编码"),
         QStringLiteral("故障模式"), QStringLiteral("故障原因"), QStringLiteral("任务阶段"),
@@ -150,7 +198,7 @@ bool writeFmeaReport(const QString& path, const QString& title, const QVector<Fm
             row.criteria, row.detectionMethod, row.designMeasure, row.compensation, row.remark
         });
     }
-    return writeSheet(path, title, headers, body, error);
+    return writeSheet(path, title, headers, body, false, error);
 }
 
 bool writeCoverageList(const QString& path, const QString& title, const QVector<FmeaReportRow>& rows, QString* error)
@@ -170,5 +218,5 @@ bool writeCoverageList(const QString& path, const QString& title, const QVector<
             row.criteria, row.causes
         });
     }
-    return writeSheet(path, title, headers, body, error);
+    return writeSheet(path, title, headers, body, false, error);
 }

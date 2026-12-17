@@ -14,6 +14,18 @@ struct ModuleRow {
     QString name;
     QString showId;
     QString parentUuid;
+    QString description;
+};
+
+struct ExcelExportColumn {
+    QString key;
+    QString header;
+};
+
+struct ExcelImportLayout {
+    QVector<ExcelExportColumn> columns;
+    bool occurrenceIsLetter = false;
+    bool present = false;
 };
 
 struct PhaseRow {
@@ -111,6 +123,7 @@ public:
         const std::optional<QVector<EffectRow>>& effects = std::nullopt);
     bool deleteFailureMode(const QString& id);
     bool importExcel(const QString& filePath);
+    ExcelImportLayout excelImportLayout() const;
     bool importSnapshotDirectory(const QString& directory);
     bool reparentModule(const QString& uuid, const QString& newParentUuid);
 
@@ -119,7 +132,10 @@ public:
 private:
     bool writeScaleMemo();
     bool loadScaleMemo();
-    QString insertModule(const QString& parentUuid, const QString& name, const QString& showId, const QString& uuid);
+    QString insertModule(const QString& parentUuid, const QString& name, const QString& showId, const QString& uuid,
+        const QString& description = QString());
+    bool saveExcelLayoutJson(const QString& json);
+    bool clearExcelLayout();
     QString nextShowId(const QString& parentUuid) const;
     QStringList subtree(const QString& uuid) const;
     QString apFor(int severity, int occurrence, int detection) const;

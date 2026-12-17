@@ -1530,7 +1530,7 @@ void MainWindow::onExportReport(int filter)
     const QVector<FmeaReportRow> rows = buildFmeaReportRows(m_store, reportFilterFrom(filter), -1);
     const QString title = tr("%1 FMECA表").arg(m_store.name());
     QString error;
-    if (!writeFmeaReport(path, title, rows, &error))
+    if (!writeFmeaReport(path, title, rows, m_store.excelImportLayout(), &error))
         QMessageBox::warning(this, tr("导出 FMECA 报告"), error);
     else
         statusBar()->showMessage(tr("已导出 %1 条").arg(rows.size()));

@@ -16,6 +16,7 @@ enum class FmeaReportFilter {
 struct FmeaReportRow {
     QString ownerName;
     QString ownerCode;
+    QString function;
     QString phase;
     QString modeCode;
     QString description;
@@ -38,5 +39,6 @@ struct FmeaReportRow {
 };
 
 QVector<FmeaReportRow> buildFmeaReportRows(const ProjectStore& store, FmeaReportFilter filter, int phaseNumber);
-bool writeFmeaReport(const QString& path, const QString& title, const QVector<FmeaReportRow>& rows, QString* error);
+bool writeFmeaReport(const QString& path, const QString& title, const QVector<FmeaReportRow>& rows,
+    const ExcelImportLayout& layout, QString* error);
 bool writeCoverageList(const QString& path, const QString& title, const QVector<FmeaReportRow>& rows, QString* error);

@@ -10,6 +10,13 @@ struct ExcelModule {
     QString parentUuid;
     QString name;
     QString showId;
+    QString function;
+};
+
+struct ExcelImportColumn {
+    QString key;
+    QString header;
+    int column = 0;
 };
 
 struct ExcelPhase {
@@ -47,6 +54,8 @@ struct ExcelFmeaBook {
     QVector<ExcelModule> modules;
     QVector<ExcelPhase> phases;
     QVector<ExcelFailureMode> modes;
+    QVector<ExcelImportColumn> columns;
+    bool occurrenceIsLetter = false;
 };
 
 ExcelFmeaBook readFmeaWorkbook(const QString& path, const FmeaSeverityScale& scale,
