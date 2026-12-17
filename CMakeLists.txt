@@ -82,3 +82,9 @@ target_link_libraries(fmea-workbench PRIVATE
     Qt6::CorePrivate
     Qt6::Xml
 )
+
+add_custom_command(TARGET fmea-workbench POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${CMAKE_SOURCE_DIR}/data/failure_modes.db
+        $<TARGET_FILE_DIR:fmea-workbench>/failure_modes.db
+)

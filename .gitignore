@@ -7,4 +7,5 @@ CMakeFiles/
 *.user
 *.proj
 *.db
+!data/failure_modes.db
 *.sqlite

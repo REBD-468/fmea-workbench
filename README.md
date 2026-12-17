@@ -33,4 +33,6 @@ D:\Qt\6.8.3\msvc2022_64\bin\windeployqt.exe build\Release\fmea-workbench.exe
 
 ## 尚未迁入
 
-原工作台约 1.4 万行的 `CFailureEventTreeWidget` 没有整文件搬入。当前卡片读写同一套 `fmea_failure_event` / `fmea_failure_effect` 表，还没有故障模式库建议、FMECA 报告和覆盖检查。建项之后不能改成自定义严酷度，也没有严酷度聚合规则的设置界面。组成树和任务树不包含 RBD、Visio。阶段 RBD 文件不入库。
+`data/failure_modes.db` 只含三个与具体产品无关的标准库：标准机械故障模式库、标准电子故障模式库、标准软件故障模式库。构建后会复制到可执行文件旁边。用户编辑条目和无人机相关库不在其中。卡片上的故障模式库建议、FMECA 报告和覆盖检查还没有接上。
+
+原工作台约 1.4 万行的 `CFailureEventTreeWidget` 没有整文件搬入。当前卡片读写同一套 `fmea_failure_event` / `fmea_failure_effect` 表。建项之后不能改成自定义严酷度，也没有严酷度聚合规则的设置界面。组成树和任务树不包含 RBD、Visio。阶段 RBD 文件不入库。
