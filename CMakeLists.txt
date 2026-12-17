@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Sql PrintSupport)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Sql PrintSupport Xml)
 
 file(GLOB QXLSX_SOURCES CONFIGURE_DEPENDS third_party/QXlsx/source/*.cpp)
 
@@ -40,6 +40,7 @@ set(ORM_SOURCES
 
 add_executable(fmea-workbench WIN32
     src/app/main.cpp
+    src/app/AppSettings.cpp
     src/app/NewProjectDialog.cpp
     src/app/ProjectStore.cpp
     src/app/ExcelFmeaImporter.cpp
@@ -79,4 +80,5 @@ target_link_libraries(fmea-workbench PRIVATE
     Qt6::Sql
     Qt6::PrintSupport
     Qt6::CorePrivate
+    Qt6::Xml
 )

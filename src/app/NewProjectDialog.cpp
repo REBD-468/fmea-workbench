@@ -1,7 +1,10 @@
 #include "NewProjectDialog.h"
 
+#include "AppSettings.h"
+
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -20,6 +23,10 @@ NewProjectDialog::NewProjectDialog(QWidget* parent)
     m_scale = new QComboBox(this);
     m_scale->addItem(tr("军用（GJB/Z 1391，严酷度 I～IV）"), QStringLiteral("gjb"));
     m_scale->addItem(tr("SOD（AIAG-VDA，S/O/D 1～10）"), QStringLiteral("sod"));
+    m_scale->setCurrentIndex(AppSettings::instance()->lastScaleMilitary() ? 0 : 1);
+    const QString lastProject = AppSettings::instance()->lastPath(QStringLiteral("project"));
+    if (!lastProject.isEmpty())
+        m_path->setText(QDir(lastProject).filePath(QStringLiteral("未命名.proj")));
 
     auto* browse = new QPushButton(tr("浏览…"), this);
     connect(browse, &QPushButton::clicked, this, &NewProjectDialog::browse);
@@ -47,6 +54,9 @@ NewProjectDialog::NewProjectDialog(QWidget* parent)
     lay->addLayout(form);
     lay->addWidget(buttons);
     resize(560, 180);
+    const QByteArray geometry = AppSettings::instance()->newProjectGeometry();
+    if (!geometry.isEmpty())
+        restoreGeometry(geometry);
 }
 
 QString NewProjectDialog::projectName() const
@@ -62,6 +72,11 @@ QString NewProjectDialog::projectPath() const
 bool NewProjectDialog::militaryScale() const
 {
     return m_scale->currentData().toString() != QLatin1String("sod");
+}
+
+void NewProjectDialog::rememberGeometry() const
+{
+    AppSettings::instance()->setNewProjectGeometry(saveGeometry());
 }
 
 void NewProjectDialog::browse()

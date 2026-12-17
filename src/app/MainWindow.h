@@ -2,6 +2,7 @@
 
 #include "ProjectStore.h"
 
+#include <QCloseEvent>
 #include <QMainWindow>
 
 class QComboBox;
@@ -14,6 +15,7 @@ class QTreeWidget;
 class QTreeWidgetItem;
 class QTableWidget;
 class QListWidget;
+class QMenu;
 class QCustomPlot;
 class QCPGraph;
 class CCGRepository;
@@ -23,6 +25,9 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 public:
     explicit MainWindow(QWidget* parent = nullptr);
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
 
 private:
     void buildUi();
@@ -39,7 +44,15 @@ private:
 
     void onNewProject();
     void onOpenProject();
+    void onOpenRecentProject(const QString& path);
     void onCloseProject();
+    void onEditSettings();
+    void refreshRecentMenu();
+    void applyWindowTitle();
+    QString chooseOpenFile(const QString& key, const QString& title, const QString& filter);
+    QString chooseSaveFile(const QString& key, const QString& title, const QString& filter);
+    QString chooseDirectory(const QString& key, const QString& title);
+    void rememberOpenedProject(const QString& path);
     void onAddModule();
     void onRenameModule();
     void onDeleteModule();
@@ -68,6 +81,7 @@ private:
     void onDeleteCcg();
 
     ProjectStore m_store;
+    QMenu* m_recentMenu = nullptr;
     CCGRepository* m_ccg = nullptr;
     QTreeWidget* m_modules = nullptr;
     QTreeWidget* m_phases = nullptr;

@@ -14,6 +14,7 @@ public:
     QString projectName() const;
     QString projectPath() const;
     bool militaryScale() const;
+    void rememberGeometry() const;
 
 private:
     void browse();

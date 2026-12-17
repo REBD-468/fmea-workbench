@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "AppSettings.h"
 #include "CCGRepository.h"
 #include "FailureEventLoader.h"
 #include "FmeaIntegrityCheck.h"
@@ -17,6 +18,7 @@
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHash>
 #include <QSet>
@@ -97,17 +99,36 @@ MainWindow::MainWindow(QWidget* parent)
     m_ccg = new CCGRepository(this);
     buildUi();
     setProjectActionsEnabled(false);
+    const QByteArray geometry = AppSettings::instance()->mainGeometry();
+    if (!geometry.isEmpty())
+        restoreGeometry(geometry);
+    else
+        resize(1280, 800);
+    const QByteArray state = AppSettings::instance()->mainState();
+    if (!state.isEmpty())
+        restoreState(state);
+    applyWindowTitle();
     statusBar()->showMessage(tr("未打开项目"));
+}
+
+void MainWindow::closeEvent(QCloseEvent* event)
+{
+    AppSettings::instance()->setMainWindow(saveGeometry(), saveState());
+    QMainWindow::closeEvent(event);
 }
 
 void MainWindow::buildUi()
 {
-    setWindowTitle(tr("FMEA Workbench"));
+    applyWindowTitle();
 
     auto* fileMenu = menuBar()->addMenu(tr("文件"));
     fileMenu->addAction(tr("新建项目"), this, &MainWindow::onNewProject);
     fileMenu->addAction(tr("打开项目"), this, &MainWindow::onOpenProject);
+    m_recentMenu = fileMenu->addMenu(tr("最近项目"));
+    connect(m_recentMenu, &QMenu::aboutToShow, this, &MainWindow::refreshRecentMenu);
     fileMenu->addAction(tr("关闭项目"), this, &MainWindow::onCloseProject);
+    fileMenu->addSeparator();
+    fileMenu->addAction(tr("选项"), this, &MainWindow::onEditSettings);
 
     auto* structMenu = menuBar()->addMenu(tr("组成结构"));
     structMenu->addAction(tr("添加"), this, &MainWindow::onAddModule);
@@ -395,7 +416,97 @@ void MainWindow::refreshAll()
         ? tr("SOD")
         : tr("军用");
     statusBar()->showMessage(tr("%1  ·  %2  ·  %3").arg(m_store.name(), scale, m_store.path()));
-    setWindowTitle(tr("FMEA Workbench — %1").arg(m_store.name()));
+    applyWindowTitle();
+}
+
+void MainWindow::applyWindowTitle()
+{
+    const QString base = AppSettings::instance()->appTitle();
+    setWindowTitle(m_store.isOpen() ? tr("%1 — %2").arg(base, m_store.name()) : base);
+}
+
+QString MainWindow::chooseOpenFile(const QString& key, const QString& title, const QString& filter)
+{
+    const QString path = QFileDialog::getOpenFileName(this, title, AppSettings::instance()->lastPath(key), filter);
+    if (!path.isEmpty())
+        AppSettings::instance()->setLastPath(key, path);
+    return path;
+}
+
+QString MainWindow::chooseSaveFile(const QString& key, const QString& title, const QString& filter)
+{
+    const QString path = QFileDialog::getSaveFileName(this, title, AppSettings::instance()->lastPath(key), filter);
+    if (!path.isEmpty())
+        AppSettings::instance()->setLastPath(key, path);
+    return path;
+}
+
+QString MainWindow::chooseDirectory(const QString& key, const QString& title)
+{
+    const QString path = QFileDialog::getExistingDirectory(this, title, AppSettings::instance()->lastPath(key));
+    if (!path.isEmpty())
+        AppSettings::instance()->setLastPath(key, path);
+    return path;
+}
+
+void MainWindow::rememberOpenedProject(const QString& path)
+{
+    AppSettings::instance()->rememberProject(path);
+}
+
+void MainWindow::refreshRecentMenu()
+{
+    m_recentMenu->clear();
+    const QStringList files = AppSettings::instance()->recentProjects();
+    if (files.isEmpty()) {
+        QAction* empty = m_recentMenu->addAction(tr("没有最近项目"));
+        empty->setEnabled(false);
+        return;
+    }
+    for (const QString& path : files) {
+        QAction* action = m_recentMenu->addAction(QFileInfo(path).fileName());
+        action->setToolTip(path);
+        connect(action, &QAction::triggered, this, [this, path] { onOpenRecentProject(path); });
+    }
+}
+
+void MainWindow::onEditSettings()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("选项"));
+    auto* title = new QLineEdit(AppSettings::instance()->appTitle(), &dlg);
+    auto* python = new QLineEdit(AppSettings::instance()->pythonPath(), &dlg);
+    auto* browse = new QPushButton(tr("浏览…"), &dlg);
+    connect(browse, &QPushButton::clicked, &dlg, [this, python] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("Python 程序"), python->text(),
+            tr("程序 (python.exe py.exe);;所有文件 (*.*)"));
+        if (!path.isEmpty())
+            python->setText(path);
+    });
+    auto* pythonRow = new QHBoxLayout;
+    pythonRow->addWidget(python, 1);
+    pythonRow->addWidget(browse);
+    auto* form = new QFormLayout;
+    form->addRow(tr("软件标题"), title);
+    form->addRow(tr("Python 路径"), pythonRow);
+    auto* scale = new QLabel(AppSettings::instance()->lastScaleMilitary()
+        ? tr("最近一次评分体系：军用 GJB/Z 1391")
+        : tr("最近一次评分体系：SOD"), &dlg);
+    auto* file = new QLabel(tr("配置文件：%1").arg(AppSettings::instance()->filePath()), &dlg);
+    file->setWordWrap(true);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addLayout(form);
+    lay->addWidget(scale);
+    lay->addWidget(file);
+    lay->addWidget(buttons);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    AppSettings::instance()->setAppTitle(title->text());
+    AppSettings::instance()->setPythonPath(python->text());
+    applyWindowTitle();
 }
 
 void MainWindow::refreshModules()
@@ -591,26 +702,35 @@ void MainWindow::refreshKpi()
 void MainWindow::onNewProject()
 {
     NewProjectDialog dlg(this);
-    if (dlg.exec() != QDialog::Accepted)
+    const int result = dlg.exec();
+    dlg.rememberGeometry();
+    if (result != QDialog::Accepted)
         return;
     if (!m_store.create(dlg.projectPath(), dlg.projectName(), dlg.militaryScale())) {
         QMessageBox::warning(this, tr("新建项目"), m_store.lastError());
         return;
     }
+    AppSettings::instance()->setLastScaleMilitary(dlg.militaryScale());
+    rememberOpenedProject(dlg.projectPath());
     setProjectActionsEnabled(true);
     refreshAll();
 }
 
 void MainWindow::onOpenProject()
 {
-    const QString path = QFileDialog::getOpenFileName(this, tr("打开项目"), QString(),
-        tr("FMEA 项目 (*.proj)"));
+    const QString path = chooseOpenFile(QStringLiteral("project"), tr("打开项目"), tr("FMEA 项目 (*.proj)"));
     if (path.isEmpty())
         return;
+    onOpenRecentProject(path);
+}
+
+void MainWindow::onOpenRecentProject(const QString& path)
+{
     if (!m_store.open(path)) {
         QMessageBox::warning(this, tr("打开项目"), m_store.lastError());
         return;
     }
+    rememberOpenedProject(path);
     setProjectActionsEnabled(true);
     refreshAll();
 }
@@ -628,7 +748,7 @@ void MainWindow::onCloseProject()
     fillEditor(-1);
     refreshKpi();
     setProjectActionsEnabled(false);
-    setWindowTitle(tr("FMEA Workbench"));
+    applyWindowTitle();
     statusBar()->showMessage(tr("未打开项目"));
 }
 
@@ -671,7 +791,7 @@ void MainWindow::onDeleteModule()
 
 void MainWindow::onExportModules()
 {
-    const QString path = QFileDialog::getSaveFileName(this, tr("导出结构快照"), QString(), tr("JSON (*.json)"));
+    const QString path = chooseSaveFile(QStringLiteral("json"), tr("导出结构快照"), tr("JSON (*.json)"));
     if (path.isEmpty())
         return;
     if (!m_store.exportModules(path))
@@ -680,7 +800,7 @@ void MainWindow::onExportModules()
 
 void MainWindow::onImportModules()
 {
-    const QString path = QFileDialog::getOpenFileName(this, tr("导入结构快照"), QString(), tr("JSON (*.json)"));
+    const QString path = chooseOpenFile(QStringLiteral("json"), tr("导入结构快照"), tr("JSON (*.json)"));
     if (path.isEmpty())
         return;
     if (QMessageBox::question(this, tr("导入结构快照"), tr("将替换当前组成和任务阶段，是否继续？")) != QMessageBox::Yes)
@@ -765,14 +885,14 @@ void MainWindow::onDeletePhase()
 
 void MainWindow::onExportPhases()
 {
-    const QString path = QFileDialog::getSaveFileName(this, tr("导出任务快照"), QString(), tr("JSON (*.json)"));
+    const QString path = chooseSaveFile(QStringLiteral("json"), tr("导出任务快照"), tr("JSON (*.json)"));
     if (!path.isEmpty() && !m_store.exportPhases(path))
         QMessageBox::warning(this, tr("导出任务快照"), tr("写入失败"));
 }
 
 void MainWindow::onImportPhases()
 {
-    const QString path = QFileDialog::getOpenFileName(this, tr("导入任务快照"), QString(), tr("JSON (*.json)"));
+    const QString path = chooseOpenFile(QStringLiteral("json"), tr("导入任务快照"), tr("JSON (*.json)"));
     if (path.isEmpty())
         return;
     if (!m_store.importPhases(path))
@@ -1047,7 +1167,7 @@ void MainWindow::onImportSnapshotDirectory()
 {
     if (!m_store.isOpen())
         return;
-    const QString directory = QFileDialog::getExistingDirectory(this, tr("导入 Python 快照目录"));
+    const QString directory = chooseDirectory(QStringLiteral("snapshot"), tr("导入 Python 快照目录"));
     if (directory.isEmpty())
         return;
     if (QMessageBox::question(this, tr("导入 Python 快照"),
@@ -1065,7 +1185,7 @@ void MainWindow::onImportExcelViaPython()
 {
     if (!m_store.isOpen())
         return;
-    const QString workbook = QFileDialog::getOpenFileName(this, tr("Excel 经 Python 导入"), QString(),
+    const QString workbook = chooseOpenFile(QStringLiteral("excel"), tr("Excel 经 Python 导入"),
         tr("Excel (*.xlsx *.xlsm)"));
     if (workbook.isEmpty())
         return;
@@ -1084,14 +1204,19 @@ void MainWindow::onImportExcelViaPython()
     QTemporaryDir temp;
     if (!temp.isValid())
         return;
-    QString program = QStringLiteral("python");
+    QString program = AppSettings::instance()->pythonProgram();
     QStringList args{script, workbook, QStringLiteral("-o"), temp.path(),
         QStringLiteral("--phase-count"), QStringLiteral("99"),
         QStringLiteral("--canonical-phases"), QString()};
-    QProcess probe;
-    probe.start(QStringLiteral("py"), {QStringLiteral("-3"), QStringLiteral("-c"), QStringLiteral("import sys")});
-    if (probe.waitForStarted(3000) && probe.waitForFinished(8000) && probe.exitCode() == 0) {
-        program = QStringLiteral("py");
+    if (program.isEmpty()) {
+        program = QStringLiteral("python");
+        QProcess probe;
+        probe.start(QStringLiteral("py"), {QStringLiteral("-3"), QStringLiteral("-c"), QStringLiteral("import sys")});
+        if (probe.waitForStarted(3000) && probe.waitForFinished(8000) && probe.exitCode() == 0) {
+            program = QStringLiteral("py");
+            args.prepend(QStringLiteral("-3"));
+        }
+    } else if (QFileInfo(program).fileName().compare(QStringLiteral("py.exe"), Qt::CaseInsensitive) == 0) {
         args.prepend(QStringLiteral("-3"));
     }
     QProcess process;
@@ -1113,8 +1238,7 @@ void MainWindow::onImportExcel()
 {
     if (!m_store.isOpen())
         return;
-    const QString path = QFileDialog::getOpenFileName(this, tr("从 Excel 导入"), QString(),
-        tr("Excel (*.xlsx)"));
+    const QString path = chooseOpenFile(QStringLiteral("excel"), tr("从 Excel 导入"), tr("Excel (*.xlsx)"));
     if (path.isEmpty())
         return;
     if (QMessageBox::question(this, tr("从 Excel 导入"),
