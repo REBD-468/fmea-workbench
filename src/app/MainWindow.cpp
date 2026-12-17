@@ -2,6 +2,9 @@
 
 #include "AppSettings.h"
 #include "CCGRepository.h"
+#include "CoverageChecklistDialog.h"
+#include "FmLibrarySuggest.h"
+#include "FmeaReportWriter.h"
 #include "FailureEventLoader.h"
 #include "FmeaIntegrityCheck.h"
 #include "FmeaMilitaryRisk.h"
@@ -10,6 +13,7 @@
 #include "QtSharedOrm/FmeaKpiSnapshotRepositoryOrm.h"
 #include "qcustomplot.h"
 
+#include <QAbstractItemView>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
@@ -155,6 +159,13 @@ void MainWindow::buildUi()
     fmMenu->addAction(tr("Excel 经 Python 导入"), this, &MainWindow::onImportExcelViaPython);
     fmMenu->addAction(tr("Excel 列规则"), this, &MainWindow::onEditTemplateRules);
     fmMenu->addAction(tr("检查完整性"), this, &MainWindow::onCheckIntegrity);
+    fmMenu->addAction(tr("覆盖检查"), this, &MainWindow::onCoverageChecklist);
+    auto* reportMenu = fmMenu->addMenu(tr("导出 FMECA 报告"));
+    reportMenu->addAction(tr("全部"), this, [this] { onExportReport(0); });
+    reportMenu->addAction(tr("高风险"), this, [this] { onExportReport(1); });
+    reportMenu->addAction(tr("严酷度 I"), this, [this] { onExportReport(2); });
+    reportMenu->addAction(tr("严酷度 II"), this, [this] { onExportReport(3); });
+    reportMenu->addAction(tr("严酷度 I 和 II"), this, [this] { onExportReport(4); });
     fmMenu->addAction(tr("记录 KPI 快照"), this, &MainWindow::onRecordKpi);
 
     auto* ccgMenu = menuBar()->addMenu(tr("共因失效"));
@@ -219,6 +230,7 @@ void MainWindow::buildUi()
     m_causeInput->setPlaceholderText(tr("输入原因后点添加"));
     auto* addCause = new QPushButton(tr("添加"));
     auto* removeCause = new QPushButton(tr("删除"));
+    auto* suggestCause = new QPushButton(tr("标准库推荐"));
     connect(addCause, &QPushButton::clicked, this, [this] {
         const QString text = m_causeInput->text().trimmed();
         if (text.isEmpty())
@@ -230,9 +242,11 @@ void MainWindow::buildUi()
     connect(removeCause, &QPushButton::clicked, this, [this] {
         delete m_causeList->takeItem(m_causeList->currentRow());
     });
+    connect(suggestCause, &QPushButton::clicked, this, &MainWindow::onSuggestCauses);
     auto* causeButtons = new QHBoxLayout;
     causeButtons->addWidget(m_causeInput, 1);
     causeButtons->addWidget(addCause);
+    causeButtons->addWidget(suggestCause);
     causeButtons->addWidget(removeCause);
     auto* causeBox = new QWidget;
     auto* causeLay = new QVBoxLayout(causeBox);
@@ -243,6 +257,7 @@ void MainWindow::buildUi()
     m_effectList->setMaximumHeight(120);
     auto* addEffect = new QPushButton(tr("添加影响"));
     auto* removeEffect = new QPushButton(tr("删除影响"));
+    auto* suggestEffect = new QPushButton(tr("标准库推荐"));
     connect(m_effectList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (!m_fillingEditor)
             commitEffectEditor();
@@ -271,8 +286,10 @@ void MainWindow::buildUi()
         m_effectEditingRow = -1;
         delete m_effectList->takeItem(row);
     });
+    connect(suggestEffect, &QPushButton::clicked, this, &MainWindow::onSuggestEffects);
     auto* effectButtons = new QHBoxLayout;
     effectButtons->addWidget(addEffect);
+    effectButtons->addWidget(suggestEffect);
     effectButtons->addWidget(removeEffect);
     effectButtons->addStretch(1);
     auto* effectBox = new QWidget;
@@ -301,7 +318,14 @@ void MainWindow::buildUi()
     connect(m_editProb, &QComboBox::currentTextChanged, this, &MainWindow::onProbChanged);
     m_probLabel = new QLabel(tr("危险可能性"));
     auto* editorForm = new QFormLayout;
-    editorForm->addRow(tr("描述"), m_editDesc);
+    auto* pickMode = new QPushButton(tr("标准库"));
+    connect(pickMode, &QPushButton::clicked, this, &MainWindow::onPickLibraryMode);
+    auto* descRow = new QWidget;
+    auto* descLay = new QHBoxLayout(descRow);
+    descLay->setContentsMargins(0, 0, 0, 0);
+    descLay->addWidget(m_editDesc, 1);
+    descLay->addWidget(pickMode);
+    editorForm->addRow(tr("描述"), descRow);
     editorForm->addRow(tr("故障原因"), causeBox);
     editorForm->addRow(tr("故障影响"), effectBox);
     editorForm->addRow(tr("局部影响"), m_editLocal);
@@ -1358,6 +1382,166 @@ void MainWindow::onImportExcelViaPython()
         return;
     }
     refreshAll();
+}
+
+namespace {
+
+QStringList pickLibraryTexts(QWidget* parent, const QString& title, const QStringList& items, bool single)
+{
+    if (items.isEmpty())
+        return {};
+    QDialog dlg(parent);
+    dlg.setWindowTitle(title);
+    dlg.resize(560, 420);
+    auto* list = new QListWidget(&dlg);
+    for (const QString& text : items) {
+        auto* item = new QListWidgetItem(text, list);
+        if (!single)
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        if (!single)
+            item->setCheckState(Qt::Unchecked);
+    }
+    list->setSelectionMode(single ? QAbstractItemView::SingleSelection : QAbstractItemView::NoSelection);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addWidget(list, 1);
+    lay->addWidget(buttons);
+    if (dlg.exec() != QDialog::Accepted)
+        return {};
+    QStringList chosen;
+    if (single) {
+        if (list->currentItem())
+            chosen.append(list->currentItem()->text());
+        return chosen;
+    }
+    for (int i = 0; i < list->count(); ++i) {
+        if (list->item(i)->checkState() == Qt::Checked)
+            chosen.append(list->item(i)->text());
+    }
+    return chosen;
+}
+
+FmeaReportFilter reportFilterFrom(int filter)
+{
+    switch (filter) {
+    case 1: return FmeaReportFilter::HighRisk;
+    case 2: return FmeaReportFilter::ClassI;
+    case 3: return FmeaReportFilter::ClassII;
+    case 4: return FmeaReportFilter::ClassIAndII;
+    default: return FmeaReportFilter::All;
+    }
+}
+
+} // namespace
+
+void MainWindow::onPickLibraryMode()
+{
+    QString error;
+    if (!FmLibrarySuggest::open(&error)) {
+        QMessageBox::warning(this, tr("标准库"), error);
+        return;
+    }
+    const QVector<FmLibraryMatch> found = FmLibrarySuggest::matches(m_editDesc->text());
+    if (found.isEmpty()) {
+        QMessageBox::information(this, tr("标准库"), tr("标准库里没有和当前描述相近的故障模式。"));
+        return;
+    }
+    QStringList labels;
+    for (const FmLibraryMatch& row : found) {
+        labels.append(QStringLiteral("%1  %2").arg(row.code, row.description));
+        if (labels.size() >= 80)
+            break;
+    }
+    const QStringList chosen = pickLibraryTexts(this, tr("从标准库选用故障模式"), labels, true);
+    if (chosen.isEmpty())
+        return;
+    const int index = labels.indexOf(chosen.first());
+    if (index >= 0)
+        m_editDesc->setText(found.at(index).description);
+}
+
+void MainWindow::onSuggestCauses()
+{
+    QString error;
+    if (!FmLibrarySuggest::open(&error)) {
+        QMessageBox::warning(this, tr("标准库推荐"), error);
+        return;
+    }
+    const QStringList suggestions = FmLibrarySuggest::causeSuggestions(m_editDesc->text());
+    if (suggestions.isEmpty()) {
+        QMessageBox::information(this, tr("标准库推荐"),
+            tr("没有匹配到原因。先把故障模式写成标准库中的说法，例如“卡滞”“泄漏”或“电源故障”。"));
+        return;
+    }
+    const QStringList chosen = pickLibraryTexts(this, tr("推荐故障原因"), suggestions, false);
+    for (const QString& text : chosen) {
+        bool exists = false;
+        for (int i = 0; i < m_causeList->count(); ++i)
+            exists = exists || m_causeList->item(i)->text() == text;
+        if (!exists)
+            m_causeList->addItem(text);
+    }
+}
+
+void MainWindow::onSuggestEffects()
+{
+    QString error;
+    if (!FmLibrarySuggest::open(&error)) {
+        QMessageBox::warning(this, tr("标准库推荐"), error);
+        return;
+    }
+    const QString description = m_editDesc->text();
+    const QStringList local = FmLibrarySuggest::effectSuggestions(description, 0);
+    const QStringList higher = FmLibrarySuggest::effectSuggestions(description, 1);
+    const QStringList finalEffect = FmLibrarySuggest::effectSuggestions(description, 2);
+    if (local.isEmpty() && higher.isEmpty() && finalEffect.isEmpty()) {
+        QMessageBox::information(this, tr("标准库推荐"),
+            tr("这三个标准库只收录了故障原因，没有局部、高一层次或最终影响。"));
+        return;
+    }
+    if (!local.isEmpty()) {
+        const QStringList chosen = pickLibraryTexts(this, tr("推荐局部影响"), local, true);
+        if (!chosen.isEmpty())
+            m_editLocal->setText(chosen.first());
+    }
+    if (!higher.isEmpty()) {
+        const QStringList chosen = pickLibraryTexts(this, tr("推荐高一层次影响"), higher, true);
+        if (!chosen.isEmpty())
+            m_editHigher->setText(chosen.first());
+    }
+    if (!finalEffect.isEmpty()) {
+        const QStringList chosen = pickLibraryTexts(this, tr("推荐最终影响"), finalEffect, true);
+        if (!chosen.isEmpty())
+            m_editFinal->setText(chosen.first());
+    }
+}
+
+void MainWindow::onExportReport(int filter)
+{
+    if (!m_store.isOpen())
+        return;
+    QString path = chooseSaveFile(QStringLiteral("excel"), tr("导出 FMECA 报告"), tr("Excel (*.xlsx)"));
+    if (path.isEmpty())
+        return;
+    if (!path.endsWith(QLatin1String(".xlsx"), Qt::CaseInsensitive))
+        path += QStringLiteral(".xlsx");
+    const QVector<FmeaReportRow> rows = buildFmeaReportRows(m_store, reportFilterFrom(filter), -1);
+    const QString title = tr("%1 FMECA表").arg(m_store.name());
+    QString error;
+    if (!writeFmeaReport(path, title, rows, &error))
+        QMessageBox::warning(this, tr("导出 FMECA 报告"), error);
+    else
+        statusBar()->showMessage(tr("已导出 %1 条").arg(rows.size()));
+}
+
+void MainWindow::onCoverageChecklist()
+{
+    if (!m_store.isOpen())
+        return;
+    CoverageChecklistDialog dlg(m_store, this);
+    dlg.exec();
 }
 
 void MainWindow::onImportExcel()

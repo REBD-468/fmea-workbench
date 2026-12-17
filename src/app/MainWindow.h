@@ -75,6 +75,11 @@ private:
     EffectRow readEffectItem(const QListWidgetItem* item) const;
     void onDeleteFailureMode();
     void onImportExcel();
+    void onPickLibraryMode();
+    void onSuggestCauses();
+    void onSuggestEffects();
+    void onExportReport(int filter);
+    void onCoverageChecklist();
     void onImportSnapshotDirectory();
     void onImportExcelViaPython();
     void onEditTemplateRules();
