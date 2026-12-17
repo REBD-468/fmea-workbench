@@ -37,6 +37,14 @@ struct CauseRow {
     QString description;
 };
 
+struct EffectRow {
+    QString id;
+    QString localEffect;
+    QString higherEffect;
+    QString finalEffect;
+    QString severityRationale;
+};
+
 struct FailureModeRow {
     QString id;
     QString description;
@@ -48,6 +56,7 @@ struct FailureModeRow {
     QString localEffect;
     QString higherEffect;
     QString finalEffect;
+    QVector<EffectRow> effects;
     int phaseNumber = -1;
     int severity = 1;
     int occurrence = 1;
@@ -98,7 +107,8 @@ public:
         const QString& localEffect, const QString& higherEffect, const QString& finalEffect,
         const QString& probLevel = QString(), const QString& severityRationale = QString(),
         const AnalysisNotes& notes = {},
-        const std::optional<QVector<CauseRow>>& causes = std::nullopt);
+        const std::optional<QVector<CauseRow>>& causes = std::nullopt,
+        const std::optional<QVector<EffectRow>>& effects = std::nullopt);
     bool deleteFailureMode(const QString& id);
     bool importExcel(const QString& filePath);
     bool importSnapshotDirectory(const QString& directory);
@@ -121,6 +131,7 @@ private:
     bool syncCauses(QSqlQuery& query, const QString& parentId, const QString& owner, int phaseNumber,
         int severity, int occurrence, int detection, const QString& ap, const QString& probLevel,
         const QVector<CauseRow>& causes, QString* firstCauseId);
+    bool syncEffects(QSqlQuery& query, const QString& eventId, int severity, const QVector<EffectRow>& effects);
     void fail(const QString& text);
 
     bool m_open = false;

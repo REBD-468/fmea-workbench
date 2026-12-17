@@ -6,7 +6,7 @@
 
 ## 构建
 
-需要 Qt 6.8（Widgets、Sql、PrintSupport）和 CMake 3.21+。
+需要 Qt 6.8（Widgets、Sql、PrintSupport、Xml）和 CMake 3.21+。
 
 ```bat
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=D:/Qt/6.8.3/msvc2022_64
@@ -24,11 +24,13 @@ D:\Qt\6.8.3\msvc2022_64\bin\windeployqt.exe build\Release\fmea-workbench.exe
 - 新建 / 打开 `.proj`（SQLite）。新建时选择军用（GJB/Z 1391）或 SOD（AIAG-VDA），写入 `project_memo.fmea_severity_scale`
 - 组成结构的添加、重命名、删除，以及 JSON 结构快照导入 / 导出
 - 任务阶段的添加、编辑、删除，以及 JSON 任务快照导入 / 导出（不包含 RBD 拓扑）
-- 故障模式三列卡片：模式、原因、影响。严酷度按所选体系夹紧
+- 故障模式三列卡片：一个模式可保存多条原因和多条影响。严酷度按所选体系夹紧。右侧停靠面板可编辑检测方法、设计改进、使用补偿和备注
+- 完整性检查，Excel 列关键字可保存。Excel 也可经 `tools/excel_fmea_to_snapshots.py` 导入
+- 程序目录下的 `settings.xml` 记住标题、Python 路径、主窗口和新建项目对话框的位置大小、最近路径、最近项目，以及上次新建时选择的军用或 SOD 体系
 - 从业务 Excel 导入组成结构、任务阶段和故障模式。列位置与 ReliabilityLab 的 `excel_fmea_to_snapshots.py` 一致：A 编码、B 产品、E 故障模式、F 原因、G 任务阶段、H/I/K 局部与高一层次和最终影响、L 严酷度、M 发生度。表头里有这些中文名时按表头对齐
 - 共因失效组，KPI 快照
 - QCustomPlot：H 级数量趋势、最近一次快照的 S–O 散点
 
 ## 尚未迁入
 
-原工作台的 `CFailureEventTreeWidget`（约 1.4 万行，含完整性检查、模板规则和停靠编辑）仍留在 ReliabilityLab。当前卡片是独立宿主里的三列视图，读写同一套 `fmea_failure_event` / `fmea_failure_effect` 表。
+原工作台约 1.4 万行的 `CFailureEventTreeWidget` 没有整文件搬入。当前卡片读写同一套 `fmea_failure_event` / `fmea_failure_effect` 表，还没有故障模式库建议、FMECA 报告和覆盖检查。建项之后不能改成自定义严酷度，也没有严酷度聚合规则的设置界面。组成树和任务树不包含 RBD、Visio。阶段 RBD 文件不入库。

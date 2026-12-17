@@ -537,15 +537,11 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
     QSqlQuery q(OrmManager::instance().database());
     q.prepare(QStringLiteral(
         "SELECT e.id,e.description,e.owner,e.phaseNumber,e.severity,e.occurrence,e.detection,e.ap,"
-        "e.failureModeCode,"
-        "(SELECT c.description FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),"
-        "(SELECT c.id FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),"
-        "ef.localEffect,ef.cascadingEffect,ef.finalEffect,IFNULL(e.probLevel,''),IFNULL(ef.severityRationale,''),"
+        "e.failureModeCode,IFNULL(e.probLevel,''),"
         "IFNULL(e.detectionMethod,''),IFNULL(e.designMeasure,''),"
         "IFNULL((SELECT c.designMeasure FROM fmea_failure_event c WHERE c.parentId=e.id LIMIT 1),''),"
         "IFNULL(e.compensation,''),IFNULL(e.remark,'') "
         "FROM fmea_failure_event e "
-        "LEFT JOIN fmea_failure_effect ef ON ef.eventId=e.id "
         "WHERE (e.parentId IS NULL OR e.parentId='') "
         "AND e.owner IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?) "
         "ORDER BY e.description"));
@@ -564,19 +560,13 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
         row.detection = q.value(6).toInt();
         row.ap = q.value(7).toString();
         row.code = q.value(8).toString();
-        row.cause = q.value(9).toString();
-        row.causeId = q.value(10).toString();
-        row.localEffect = q.value(11).toString();
-        row.higherEffect = q.value(12).toString();
-        row.finalEffect = q.value(13).toString();
-        row.probLevel = q.value(14).toString();
-        row.severityRationale = q.value(15).toString();
-        row.notes.detectionMethod = q.value(16).toString();
-        row.notes.designMeasure = q.value(17).toString();
+        row.probLevel = q.value(9).toString();
+        row.notes.detectionMethod = q.value(10).toString();
+        row.notes.designMeasure = q.value(11).toString();
         if (row.notes.designMeasure.isEmpty())
-            row.notes.designMeasure = q.value(18).toString();
-        row.notes.compensation = q.value(19).toString();
-        row.notes.remark = q.value(20).toString();
+            row.notes.designMeasure = q.value(12).toString();
+        row.notes.compensation = q.value(13).toString();
+        row.notes.remark = q.value(14).toString();
         if (seen.contains(row.id))
             continue;
         seen.insert(row.id);
@@ -605,6 +595,36 @@ QVector<FailureModeRow> ProjectStore::failureModes() const
         if (mode.causeId.isEmpty()) {
             mode.causeId = cause.id;
             mode.cause = cause.description;
+        }
+    }
+    q.prepare(QStringLiteral(
+        "SELECT ef.id, ef.eventId, IFNULL(ef.localEffect,''), IFNULL(ef.cascadingEffect,''), "
+        "IFNULL(ef.finalEffect,''), IFNULL(ef.severityRationale,'') "
+        "FROM fmea_failure_effect ef "
+        "JOIN fmea_failure_event e ON e.id = ef.eventId "
+        "WHERE (e.parentId IS NULL OR e.parentId='') "
+        "AND e.owner IN (SELECT uuid FROM ReliabilityModule WHERE project_uuid=?) "
+        "ORDER BY ef.rowid"));
+    q.addBindValue(m_uuid);
+    if (!q.exec())
+        return rows;
+    while (q.next()) {
+        const int index = indexById.value(q.value(1).toString(), -1);
+        if (index < 0)
+            continue;
+        EffectRow effect;
+        effect.id = q.value(0).toString();
+        effect.localEffect = q.value(2).toString();
+        effect.higherEffect = q.value(3).toString();
+        effect.finalEffect = q.value(4).toString();
+        effect.severityRationale = q.value(5).toString();
+        FailureModeRow& mode = rows[index];
+        mode.effects.push_back(effect);
+        if (mode.effects.size() == 1) {
+            mode.localEffect = effect.localEffect;
+            mode.higherEffect = effect.higherEffect;
+            mode.finalEffect = effect.finalEffect;
+            mode.severityRationale = effect.severityRationale;
         }
     }
     return rows;
@@ -750,6 +770,78 @@ bool ProjectStore::syncCauses(QSqlQuery& query, const QString& parentId, const Q
     }
     if (firstCauseId)
         *firstCauseId = firstId;
+    return true;
+}
+
+bool ProjectStore::syncEffects(QSqlQuery& query, const QString& eventId, int severity, const QVector<EffectRow>& effects)
+{
+    query.prepare(QStringLiteral("SELECT id FROM fmea_failure_effect WHERE eventId=?"));
+    query.addBindValue(eventId);
+    if (!query.exec()) {
+        fail(query.lastError().text());
+        return false;
+    }
+    QSet<QString> existing;
+    while (query.next())
+        existing.insert(query.value(0).toString());
+    QSet<QString> keep;
+    for (const EffectRow& effect : effects) {
+        const QString local = effect.localEffect.trimmed();
+        const QString higher = effect.higherEffect.trimmed();
+        const QString finalEffect = effect.finalEffect.trimmed();
+        const QString rationale = effect.severityRationale.trimmed();
+        if (local.isEmpty() && higher.isEmpty() && finalEffect.isEmpty() && rationale.isEmpty())
+            continue;
+        QString id = effect.id;
+        if (!id.isEmpty() && existing.contains(id)) {
+            query.prepare(QStringLiteral(
+                "UPDATE fmea_failure_effect SET description=?, localEffect=?, cascadingEffect=?, finalEffect=?, severity=?, "
+                "localSeverity=?, cascadingSeverity=?, severityRationale=? WHERE id=?"));
+            query.addBindValue(local);
+            query.addBindValue(local);
+            query.addBindValue(higher);
+            query.addBindValue(finalEffect);
+            query.addBindValue(severity);
+            query.addBindValue(severity);
+            query.addBindValue(severity);
+            query.addBindValue(rationale);
+            query.addBindValue(id);
+            if (!query.exec()) {
+                fail(query.lastError().text());
+                return false;
+            }
+        } else {
+            id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            query.prepare(QStringLiteral(
+                "INSERT INTO fmea_failure_effect(id,eventId,description,localEffect,cascadingEffect,finalEffect,severity,localSeverity,cascadingSeverity,severityRationale) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)"));
+            query.addBindValue(id);
+            query.addBindValue(eventId);
+            query.addBindValue(local);
+            query.addBindValue(local);
+            query.addBindValue(higher);
+            query.addBindValue(finalEffect);
+            query.addBindValue(severity);
+            query.addBindValue(severity);
+            query.addBindValue(severity);
+            query.addBindValue(rationale);
+            if (!query.exec()) {
+                fail(query.lastError().text());
+                return false;
+            }
+        }
+        keep.insert(id);
+    }
+    for (const QString& id : existing) {
+        if (keep.contains(id))
+            continue;
+        query.prepare(QStringLiteral("DELETE FROM fmea_failure_effect WHERE id=?"));
+        query.addBindValue(id);
+        if (!query.exec()) {
+            fail(query.lastError().text());
+            return false;
+        }
+    }
     return true;
 }
 
@@ -1302,7 +1394,7 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
     int severity, int occurrence, int detection, const QString& cause,
     const QString& localEffect,     const QString& higherEffect, const QString& finalEffect,
     const QString& probLevel, const QString& severityRationale, const AnalysisNotes& notes,
-    const std::optional<QVector<CauseRow>>& causes)
+    const std::optional<QVector<CauseRow>>& causes, const std::optional<QVector<EffectRow>>& effects)
 {
     ensureAnalysisColumns();
     const int s = m_scale.clamp(severity);
@@ -1393,6 +1485,12 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
         }
         causeId = newCauseId;
     }
+    if (effects.has_value()) {
+        if (!syncEffects(q, id, s, *effects)) {
+            db.rollback();
+            return false;
+        }
+    } else {
     q.prepare(QStringLiteral("SELECT id FROM fmea_failure_effect WHERE eventId=? LIMIT 1"));
     q.addBindValue(id);
     QString effectId;
@@ -1447,6 +1545,7 @@ bool ProjectStore::updateFailureMode(const QString& id, const QString& descripti
             fail(q.lastError().text());
             return false;
         }
+    }
     }
     if (!writeAnalysisNotes(q, id, causeId, notes, d)) {
         db.rollback();

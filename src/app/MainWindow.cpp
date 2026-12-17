@@ -239,6 +239,47 @@ void MainWindow::buildUi()
     causeLay->setContentsMargins(0, 0, 0, 0);
     causeLay->addWidget(m_causeList);
     causeLay->addLayout(causeButtons);
+    m_effectList = new QListWidget;
+    m_effectList->setMaximumHeight(120);
+    auto* addEffect = new QPushButton(tr("添加影响"));
+    auto* removeEffect = new QPushButton(tr("删除影响"));
+    connect(m_effectList, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (!m_fillingEditor)
+            commitEffectEditor();
+        m_effectEditingRow = row;
+        if (m_fillingEditor || row < 0 || !m_effectList->item(row))
+            return;
+        m_fillingEditor = true;
+        const EffectRow effect = readEffectItem(m_effectList->item(row));
+        m_editLocal->setText(effect.localEffect);
+        m_editHigher->setText(effect.higherEffect);
+        m_editFinal->setText(effect.finalEffect);
+        m_editRationale->setPlainText(effect.severityRationale);
+        m_fillingEditor = false;
+    });
+    connect(addEffect, &QPushButton::clicked, this, [this] {
+        commitEffectEditor();
+        auto* item = new QListWidgetItem;
+        writeEffectItem(item, EffectRow{});
+        m_effectList->addItem(item);
+        m_effectList->setCurrentItem(item);
+    });
+    connect(removeEffect, &QPushButton::clicked, this, [this] {
+        const int row = m_effectList->currentRow();
+        if (row < 0)
+            return;
+        m_effectEditingRow = -1;
+        delete m_effectList->takeItem(row);
+    });
+    auto* effectButtons = new QHBoxLayout;
+    effectButtons->addWidget(addEffect);
+    effectButtons->addWidget(removeEffect);
+    effectButtons->addStretch(1);
+    auto* effectBox = new QWidget;
+    auto* effectLay = new QVBoxLayout(effectBox);
+    effectLay->setContentsMargins(0, 0, 0, 0);
+    effectLay->addWidget(m_effectList);
+    effectLay->addLayout(effectButtons);
     m_editLocal = new QLineEdit;
     m_editHigher = new QLineEdit;
     m_editFinal = new QLineEdit;
@@ -262,6 +303,7 @@ void MainWindow::buildUi()
     auto* editorForm = new QFormLayout;
     editorForm->addRow(tr("描述"), m_editDesc);
     editorForm->addRow(tr("故障原因"), causeBox);
+    editorForm->addRow(tr("故障影响"), effectBox);
     editorForm->addRow(tr("局部影响"), m_editLocal);
     editorForm->addRow(tr("高一层次影响"), m_editHigher);
     editorForm->addRow(tr("最终影响"), m_editFinal);
@@ -590,6 +632,16 @@ void MainWindow::refreshFailureModes()
         item->setData(Qt::UserRole + 2, row.localEffect);
         item->setData(Qt::UserRole + 3, row.higherEffect);
         item->setData(Qt::UserRole + 4, row.finalEffect);
+        QStringList effectCards;
+        const QVector<EffectRow> effects = row.effects.isEmpty()
+            ? QVector<EffectRow>{EffectRow{QString(), row.localEffect, row.higherEffect, row.finalEffect, row.severityRationale}}
+            : row.effects;
+        for (const EffectRow& effect : effects) {
+            const QString text = effectItemText(effect.localEffect, effect.higherEffect, effect.finalEffect);
+            if (text != tr("（空影响）"))
+                effectCards.append(text);
+        }
+        item->setData(Qt::UserRole + 9, effectCards);
         item->setData(Qt::UserRole + 5, row.notes.detectionMethod);
         item->setData(Qt::UserRole + 6, row.notes.designMeasure);
         item->setData(Qt::UserRole + 7, row.notes.compensation);
@@ -620,15 +672,9 @@ void MainWindow::showModeCard(int row)
         m_causeCards->addItem(tr("检测方法：%1").arg(detectionMethod));
     if (!design.isEmpty())
         m_causeCards->addItem(tr("设计改进：%1").arg(design));
-    const QString local = item->data(Qt::UserRole + 2).toString();
-    const QString higher = item->data(Qt::UserRole + 3).toString();
-    const QString finalEffect = item->data(Qt::UserRole + 4).toString();
-    if (!local.isEmpty())
-        m_effectCards->addItem(tr("局部：%1").arg(local));
-    if (!higher.isEmpty())
-        m_effectCards->addItem(tr("高一层次：%1").arg(higher));
-    if (!finalEffect.isEmpty())
-        m_effectCards->addItem(tr("最终：%1").arg(finalEffect));
+    const QStringList effectCards = item->data(Qt::UserRole + 9).toStringList();
+    for (const QString& effect : effectCards)
+        m_effectCards->addItem(effect);
     const QString compensation = item->data(Qt::UserRole + 7).toString();
     const QString remark = item->data(Qt::UserRole + 8).toString();
     if (!compensation.isEmpty())
@@ -989,6 +1035,53 @@ void MainWindow::onProbChanged(const QString& text)
     m_editO->setValue(occurrenceForProb(text, m_editO->value()));
 }
 
+QString MainWindow::effectItemText(const QString& local, const QString& higher, const QString& final) const
+{
+    QStringList parts;
+    if (!local.trimmed().isEmpty())
+        parts.append(tr("局部：%1").arg(local.trimmed()));
+    if (!higher.trimmed().isEmpty())
+        parts.append(tr("高一层次：%1").arg(higher.trimmed()));
+    if (!final.trimmed().isEmpty())
+        parts.append(tr("最终：%1").arg(final.trimmed()));
+    return parts.isEmpty() ? tr("（空影响）") : parts.join(QStringLiteral("  "));
+}
+
+void MainWindow::writeEffectItem(QListWidgetItem* item, const EffectRow& effect)
+{
+    item->setText(effectItemText(effect.localEffect, effect.higherEffect, effect.finalEffect));
+    item->setData(Qt::UserRole, effect.id);
+    item->setData(Qt::UserRole + 1, effect.localEffect);
+    item->setData(Qt::UserRole + 2, effect.higherEffect);
+    item->setData(Qt::UserRole + 3, effect.finalEffect);
+    item->setData(Qt::UserRole + 4, effect.severityRationale);
+}
+
+EffectRow MainWindow::readEffectItem(const QListWidgetItem* item) const
+{
+    EffectRow effect;
+    if (!item)
+        return effect;
+    effect.id = item->data(Qt::UserRole).toString();
+    effect.localEffect = item->data(Qt::UserRole + 1).toString();
+    effect.higherEffect = item->data(Qt::UserRole + 2).toString();
+    effect.finalEffect = item->data(Qt::UserRole + 3).toString();
+    effect.severityRationale = item->data(Qt::UserRole + 4).toString();
+    return effect;
+}
+
+void MainWindow::commitEffectEditor()
+{
+    if (m_fillingEditor || !m_effectList || m_effectEditingRow < 0 || m_effectEditingRow >= m_effectList->count())
+        return;
+    EffectRow effect = readEffectItem(m_effectList->item(m_effectEditingRow));
+    effect.localEffect = m_editLocal->text().trimmed();
+    effect.higherEffect = m_editHigher->text().trimmed();
+    effect.finalEffect = m_editFinal->text().trimmed();
+    effect.severityRationale = m_editRationale->toPlainText().trimmed();
+    writeEffectItem(m_effectList->item(m_effectEditingRow), effect);
+}
+
 void MainWindow::fillEditor(int row)
 {
     m_fillingEditor = true;
@@ -1002,6 +1095,8 @@ void MainWindow::fillEditor(int row)
         m_editDesc->clear();
         m_causeList->clear();
         m_causeInput->clear();
+        m_effectList->clear();
+        m_effectEditingRow = -1;
         m_editLocal->clear();
         m_editHigher->clear();
         m_editFinal->clear();
@@ -1031,14 +1126,34 @@ void MainWindow::fillEditor(int row)
         causeItem->setData(Qt::UserRole, cause.id);
         m_causeList->addItem(causeItem);
     }
-    m_editLocal->setText(current.localEffect);
-    m_editHigher->setText(current.higherEffect);
-    m_editFinal->setText(current.finalEffect);
+    m_effectList->clear();
+    m_effectEditingRow = -1;
+    QVector<EffectRow> effects = current.effects;
+    if (effects.isEmpty() && (!current.localEffect.isEmpty() || !current.higherEffect.isEmpty()
+            || !current.finalEffect.isEmpty() || !current.severityRationale.isEmpty())) {
+        EffectRow effect;
+        effect.localEffect = current.localEffect;
+        effect.higherEffect = current.higherEffect;
+        effect.finalEffect = current.finalEffect;
+        effect.severityRationale = current.severityRationale;
+        effects.push_back(effect);
+    }
+    for (const EffectRow& effect : effects) {
+        auto* effectItem = new QListWidgetItem;
+        writeEffectItem(effectItem, effect);
+        m_effectList->addItem(effectItem);
+    }
+    if (m_effectList->count() > 0)
+        m_effectList->setCurrentRow(0);
+    const EffectRow shown = m_effectList->count() > 0 ? readEffectItem(m_effectList->item(0)) : EffectRow{};
+    m_editLocal->setText(shown.localEffect);
+    m_editHigher->setText(shown.higherEffect);
+    m_editFinal->setText(shown.finalEffect);
+    m_editRationale->setPlainText(shown.severityRationale);
     m_editDetectionMethod->setText(current.notes.detectionMethod);
     m_editDesign->setText(current.notes.designMeasure);
     m_editCompensation->setText(current.notes.compensation);
     m_editRemark->setText(current.notes.remark);
-    m_editRationale->setPlainText(current.severityRationale);
     m_editS->setValue(m_store.scale().clamp(current.severity));
     m_editO->setValue(qBound(1, current.occurrence, 10));
     m_editD->setValue(qBound(1, current.detection, 10));
@@ -1083,9 +1198,20 @@ void MainWindow::onSaveEditor()
     const QString pendingCause = m_causeInput->text().trimmed();
     if (!pendingCause.isEmpty())
         causes.push_back(CauseRow{QString(), pendingCause});
+    commitEffectEditor();
+    QVector<EffectRow> effects;
+    for (int i = 0; i < m_effectList->count(); ++i)
+        effects.push_back(readEffectItem(m_effectList->item(i)));
+    if (effects.isEmpty()) {
+        EffectRow effect;
+        effect.localEffect = m_editLocal->text().trimmed();
+        effect.higherEffect = m_editHigher->text().trimmed();
+        effect.finalEffect = m_editFinal->text().trimmed();
+        effect.severityRationale = m_editRationale->toPlainText().trimmed();
+        effects.push_back(effect);
+    }
     if (!m_store.updateFailureMode(id, m_editDesc->text().trimmed(), m_editS->value(), occurrence, m_editD->value(),
-            QString(), m_editLocal->text().trimmed(), m_editHigher->text().trimmed(),
-            m_editFinal->text().trimmed(), level, m_editRationale->toPlainText().trimmed(), notes, causes)) {
+            QString(), QString(), QString(), QString(), level, QString(), notes, causes, effects)) {
         QMessageBox::warning(this, tr("卡片编辑"), m_store.lastError());
         return;
     }

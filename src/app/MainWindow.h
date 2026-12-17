@@ -15,6 +15,7 @@ class QTreeWidget;
 class QTreeWidgetItem;
 class QTableWidget;
 class QListWidget;
+class QListWidgetItem;
 class QMenu;
 class QCustomPlot;
 class QCPGraph;
@@ -68,6 +69,10 @@ private:
     void onSaveEditor();
     void onProbChanged(const QString& text);
     void fillEditor(int row);
+    void commitEffectEditor();
+    QString effectItemText(const QString& local, const QString& higher, const QString& final) const;
+    void writeEffectItem(QListWidgetItem* item, const EffectRow& effect);
+    EffectRow readEffectItem(const QListWidgetItem* item) const;
     void onDeleteFailureMode();
     void onImportExcel();
     void onImportSnapshotDirectory();
@@ -95,6 +100,8 @@ private:
     QLineEdit* m_editDesc = nullptr;
     QListWidget* m_causeList = nullptr;
     QLineEdit* m_causeInput = nullptr;
+    QListWidget* m_effectList = nullptr;
+    int m_effectEditingRow = -1;
     QLineEdit* m_editLocal = nullptr;
     QLineEdit* m_editHigher = nullptr;
     QLineEdit* m_editFinal = nullptr;
